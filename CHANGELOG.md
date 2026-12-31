@@ -2,6 +2,20 @@
 
 ## Unreleased — second audit: verification honesty and missing features
 
+### Pending feature implementation
+- Account email verification and password reset: versioned account migration, hashed
+  expiring single-use recovery tokens, CSRF-protected routes, and optional SMTP delivery.
+- Annual billing: annual creator and brand plans with 365-day periods and matching annual
+  Razorpay mandate cycle counts.
+- Renewal reminders: retained in-app scheduling and deduped notification delivery.
+- Mandate renewals: Razorpay subscription creation, signed activation/charged webhooks,
+  provider-first cancellation and local replay protection remain implemented and stub-tested.
+- Structured observability: JSON HTTP request logs with request IDs and an admin-only metrics endpoint.
+- Backup automation: opt-in scheduled SQLite snapshots and PostgreSQL backup job support using the
+  existing encrypted `age` backup tooling.
+- Database migration: accounts migration v2 adds `email_verified` and recovery-token storage.
+- Tests: added account recovery, annual mandate, metrics, and directory backup coverage.
+
 ### Test gating
 - Live network tests now require `ISG_RUN_LIVE_TESTS=1`; a stray token no longer makes the suite
   fail on DNS. Affects all four Meta live tests.

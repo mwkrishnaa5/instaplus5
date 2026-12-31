@@ -80,7 +80,10 @@ class MandateTests(unittest.TestCase):
         os.environ.update({"RAZORPAY_KEY_ID": KEY_ID, "RAZORPAY_KEY_SECRET": KEY_SECRET,
                            "RAZORPAY_WEBHOOK_SECRET": HOOK_SECRET,
                            "RAZORPAY_BASE_URL": cls.base,
-                           "RAZORPAY_PLAN_IDS": json.dumps({"creator_pro": "plan_stub"})})
+                           "RAZORPAY_PLAN_IDS": json.dumps({
+                               "creator_pro": "plan_stub",
+                               "creator_pro_annual": "plan_annual_stub",
+                           })})
         webapp.init(Path(cls.tmp.name))
 
     @classmethod
@@ -174,6 +177,20 @@ class MandateTests(unittest.TestCase):
         self.assertEqual(webapp.billing.entitlement("creator", creator["id"])["plan"],
                          "creator_free")
         self.assertEqual(MandateStub.last_payload.get("total_count"), 12)
+
+    def test_annual_mandate_is_created_for_one_year_cycle(self):
+        creator, client = self.creator("m-annual@example.com", "mannual")
+        token = csrf(client.get("/app/subscription").text)
+        page = client.post(
+            "/app/subscription/mandate",
+            data={"plan": "creator_pro_annual", "csrf": token},
+        )
+        self.assertEqual(page.status_code, 200)
+        mandate = webapp.billing.mandate("creator", creator["id"])
+        self.assertIsNotNone(mandate)
+        self.assertEqual(mandate["plan"], "creator_pro_annual")
+        self.assertEqual(mandate["total_count"], 1)
+        self.assertEqual(MandateStub.last_payload.get("total_count"), 1)
 
     def test_second_mandate_is_refused(self):
         creator, client = self.creator("m-dupe@example.com", "mdupe")

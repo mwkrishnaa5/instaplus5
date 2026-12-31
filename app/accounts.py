@@ -33,6 +33,22 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 """
 
+RECOVERY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS account_recovery_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    purpose TEXT NOT NULL,
+    token_digest TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_at INTEGER,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_account_recovery_digest
+    ON account_recovery_tokens(token_digest);
+CREATE INDEX IF NOT EXISTS idx_account_recovery_user
+    ON account_recovery_tokens(user_id, purpose);
+"""
+
 
 def _session_key(token: str) -> str:
     """Sessions are stored as digests so a database read cannot resume a session."""
@@ -113,6 +129,17 @@ def _upgrade_account_registration_v2(conn: Any) -> None:
     )
 
 
+def _upgrade_account_recovery_v3(conn: Any) -> None:
+    ensure_column(
+        conn,
+        "users",
+        "email_verified",
+        "INTEGER NOT NULL DEFAULT 1",
+        commit=False,
+    )
+    conn.executescript(RECOVERY_SCHEMA)
+
+
 class AccountStore:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -122,6 +149,8 @@ class AccountStore:
         Migrations(self._db, "accounts").run({
             1: SCHEMA,
             2: ("account_registration_fields_v2", _upgrade_account_registration_v2),
+            3: ("account_email_verification_and_recovery_v3",
+                _upgrade_account_recovery_v3),
         })
 
     def create_user(self, email: str, password: str, role: str, name: str,
@@ -140,8 +169,8 @@ class AccountStore:
         with self._lock:
             try:
                 cur = self._db.execute(
-                    "INSERT INTO users(email, password_hash, salt, role, name, created_at)"
-                    " VALUES(?,?,?,?,?,?)",
+                    "INSERT INTO users(email, password_hash, salt, role, name, created_at,"
+                    " email_verified) VALUES(?,?,?,?,?,?,1)",
                     (email, _hash(password, salt), salt.hex(), role, name, int(time.time())),
                 )
                 user_id = cur.lastrowid
@@ -149,6 +178,7 @@ class AccountStore:
                     "provider", "provider_subject", "profile_picture_url", "phone",
                     "country", "state", "city", "account_status",
                     "verification_status", "terms_accepted_at", "privacy_accepted_at",
+                    "email_verified",
                 }
                 updates = {key: fields[key] for key in allowed if key in fields}
                 if updates:
@@ -293,6 +323,73 @@ class AccountStore:
             )
             self._db.commit()
         return True
+    @staticmethod
+    def _token_digest(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def create_recovery_token(self, email: str, purpose: str,
+                              ttl_seconds: int = 3600) -> tuple[Any | None, str | None]:
+        if purpose not in ("verify", "reset"):
+            raise ValueError("unknown recovery purpose")
+        row = self.by_email(email)
+        if row is None:
+            return None, None
+        token = secrets.token_urlsafe(32)
+        now = int(time.time())
+        with self._lock:
+            self._db.execute(
+                "UPDATE account_recovery_tokens SET used_at=?"
+                " WHERE user_id=? AND purpose=? AND used_at IS NULL",
+                (now, int(row["id"]), purpose),
+            )
+            self._db.execute(
+                "INSERT INTO account_recovery_tokens"
+                "(user_id,purpose,token_digest,expires_at,used_at,created_at)"
+                " VALUES(?,?,?,?,NULL,?)",
+                (int(row["id"]), purpose, self._token_digest(token),
+                 now + ttl_seconds, now),
+            )
+            self._db.commit()
+        return row, token
+
+    def consume_recovery_token(self, token: str, purpose: str,
+                               new_password: str | None = None) -> Any | None:
+        if purpose not in ("verify", "reset"):
+            raise ValueError("unknown recovery purpose")
+        if purpose == "reset" and (
+                new_password is None or len(new_password) < 8):
+            raise ValueError("Password must be at least 8 characters.")
+        digest = self._token_digest(token)
+        now = int(time.time())
+        with self._lock:
+            row = self._db.execute(
+                "SELECT r.*, u.email, u.role, u.name"
+                " FROM account_recovery_tokens r"
+                " JOIN users u ON u.id=r.user_id"
+                " WHERE r.token_digest=? AND r.purpose=?"
+                " AND r.used_at IS NULL AND r.expires_at>?",
+                (digest, purpose, now),
+            ).fetchone()
+            if row is None:
+                return None
+            if purpose == "verify":
+                self._db.execute(
+                    "UPDATE users SET email_verified=1 WHERE id=?",
+                    (int(row["user_id"]),),
+                )
+            else:
+                salt = os.urandom(16)
+                self._db.execute(
+                    "UPDATE users SET password_hash=?, salt=? WHERE id=?",
+                    (_hash(new_password or "", salt), salt.hex(), int(row["user_id"])),
+                )
+            self._db.execute(
+                "UPDATE account_recovery_tokens SET used_at=?"
+                " WHERE id=?",
+                (now, int(row["id"])),
+            )
+            self._db.commit()
+            return self.user(int(row["user_id"]))
 
     def create_session(self, user_id: int, ttl: int = SESSION_TTL) -> str:
         token = secrets.token_urlsafe(32)

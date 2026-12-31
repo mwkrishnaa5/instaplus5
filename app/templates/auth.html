@@ -28,9 +28,10 @@
 
   <main class="auth-main">
     <div class="auth-card">
-      <h1>{% if mode == 'signup' %}Create your account{% else %}Welcome back{% endif %}</h1>
-      <p>{% if mode == 'signup' %}Choose your workspace. You can connect Instagram later.{% else %}Log in to your InstaStoryGo workspace.{% endif %}</p>
+      <h1>{% if mode == 'signup' %}Create your account{% elif mode == 'forgot' %}Forgot password{% elif mode == 'reset' %}Reset password{% elif mode == 'pending' %}Verify your email{% else %}Welcome back{% endif %}</h1>
+      <p>{% if mode == 'signup' %}Choose your workspace. You can connect Instagram later.{% elif mode == 'forgot' %}Enter your email to request a reset link.{% elif mode == 'reset' %}Choose a new password for your account.{% elif mode == 'pending' %}Your account is created but not authenticated until your email is verified.{% else %}Log in to your InstaStoryGo workspace.{% endif %}</p>
       {% if error %}<div class="alert alert-error">{{ icon('alert', 16) }}<span>{{ error }}</span></div>{% endif %}
+      {% if notice %}<div class="alert alert-success">{{ icon('check-circle', 16) }}<span>{{ notice }}</span></div>{% endif %}
       {% if mode == 'signup' %}
       <div class="auth-providers" aria-label="Social registration">
         <a class="btn btn-ghost btn-block" href="/auth/social/google/start?role={{ role }}">Continue with Google</a>
@@ -75,6 +76,29 @@
         <button class="btn btn-primary btn-block btn-lg" type="submit">Create account</button>
       </form>
       <p class="auth-switch">Already registered? <a href="/login">Log in</a></p>
+      {% elif mode == 'forgot' %}
+      <form method="post" action="/forgot-password" data-validate>
+        <input type="hidden" name="csrf" value="{{ csrf_token }}">
+        <label class="field"><span>Email</span><input type="email" name="email" value="{{ values.email|default('') }}" required autocomplete="email"></label>
+        <button class="btn btn-primary btn-block btn-lg" type="submit">Send reset link</button>
+      </form>
+      <p class="auth-switch"><a href="/login">Back to login</a></p>
+      {% elif mode == 'reset' %}
+      <form method="post" action="/reset-password" data-validate>
+        <input type="hidden" name="csrf" value="{{ csrf_token }}">
+        <input type="hidden" name="token" value="{{ values.token|default('') }}">
+        <label class="field"><span>New password</span><input type="password" name="password" required minlength="8" autocomplete="new-password"><small>At least 8 characters.</small></label>
+        <button class="btn btn-primary btn-block btn-lg" type="submit">Update password</button>
+      </form>
+      <p class="auth-switch"><a href="/login">Back to login</a></p>
+      {% elif mode == 'pending' %}
+      <form method="post" action="/verify-email/resend" data-validate>
+        <input type="hidden" name="csrf" value="{{ csrf_token }}">
+        <input type="hidden" name="email" value="{{ values.email|default('') }}">
+        <p class="muted">A verification link was sent to <strong>{{ values.email|default('') }}</strong>.</p>
+        <button class="btn btn-primary btn-block btn-lg" type="submit">Resend verification email</button>
+      </form>
+      <p class="auth-switch"><a href="/login">Back to login</a></p>
       {% else %}
       <div class="auth-providers" aria-label="Social login">
         <a class="btn btn-ghost btn-block" href="/auth/social/google/start?mode=login">Continue with Google</a>
@@ -89,6 +113,7 @@
         <label class="field"><span>Password</span><input type="password" name="password" required autocomplete="current-password"></label>
         <button class="btn btn-primary btn-block btn-lg" type="submit">Log in</button>
       </form>
+      <p class="auth-switch"><a href="/forgot-password">Forgot password?</a></p>
       <p class="auth-switch">New here? <a href="/signup">Create an account</a></p>
       {% endif %}
       <p class="auth-switch" style="font-size:.74rem;margin-top:14px"><a href="/">← Back to the website</a></p>

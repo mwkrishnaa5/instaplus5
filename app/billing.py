@@ -75,11 +75,19 @@ PLANS: dict[str, dict[str, Any]] = {
         "ai_questions_per_day": 3, "instagram_accounts": 1, "campaigns": 0, "exports": 1}},
     "creator_pro": {"audience": "creator", "price_inr": 999, "period_days": 30, "limits": {
         "ai_questions_per_day": 50, "instagram_accounts": 1, "campaigns": 0, "exports": 10}},
+    "creator_pro_annual": {"audience": "creator", "price_inr": 11988, "period_days": 365, "limits": {
+        "ai_questions_per_day": 50, "instagram_accounts": 1, "campaigns": 0, "exports": 10}},
     "creator_intelligence": {"audience": "creator", "price_inr": 1999, "period_days": 30, "limits": {
+        "ai_questions_per_day": 500, "instagram_accounts": 3, "campaigns": 0, "exports": 100}},
+    "creator_intelligence_annual": {"audience": "creator", "price_inr": 23988, "period_days": 365, "limits": {
         "ai_questions_per_day": 500, "instagram_accounts": 3, "campaigns": 0, "exports": 100}},
     "brand_starter": {"audience": "brand", "price_inr": 2999, "period_days": 30, "limits": {
         "ai_questions_per_day": 20, "instagram_accounts": 1, "campaigns": 5, "exports": 10}},
+    "brand_starter_annual": {"audience": "brand", "price_inr": 35988, "period_days": 365, "limits": {
+        "ai_questions_per_day": 20, "instagram_accounts": 1, "campaigns": 5, "exports": 10}},
     "brand_growth": {"audience": "brand", "price_inr": 9999, "period_days": 30, "limits": {
+        "ai_questions_per_day": 200, "instagram_accounts": 3, "campaigns": 100, "exports": 100}},
+    "brand_growth_annual": {"audience": "brand", "price_inr": 119988, "period_days": 365, "limits": {
         "ai_questions_per_day": 200, "instagram_accounts": 3, "campaigns": 100, "exports": 100}},
     "brand_enterprise": {"audience": "brand", "price_inr": 0, "period_days": 0, "limits": {
         "ai_questions_per_day": 2000, "instagram_accounts": 10, "campaigns": 1000, "exports": 1000}},

@@ -40,7 +40,7 @@ A feature can be Code + Mock-tested + Stub-tested and still be unproven in produ
 | LLM client (OpenAI-compatible) | Yes | Yes | **Yes** (local HTTP server) | No | **No** | Retries, timeouts, error reporting |
 | LLM answer mode | Yes | No | No | No | **No** | Needs `LLM_API_KEY`; `tests/test_live_llm.py` is opt-in |
 | Fallback to rules on provider failure | Yes | Yes | Yes | n/a | n/a | Response carries `llm_error` |
-| Conversation history | No | — | — | — | — | Not implemented |
+| Conversation history | Yes | Yes | n/a | n/a | No | Owner-scoped persistence is implemented; live LLM remains blocked by credentials |
 
 The agents are **rules-first**. Calling them "AI agents" is only accurate when an LLM key is
 configured and `mode` is `llm` in the response.
@@ -91,12 +91,12 @@ handles that API shape; it does not prove Razorpay compatibility or that money m
 | Cancellation | Yes | Yes | n/a | n/a | n/a |
 | Expiry enforcement job | **Yes** | Yes | n/a | n/a | n/a |
 | Entitlement downgrade after expiry | **Yes** | Yes | n/a | n/a | n/a |
-| Renewal charging (auto-debit) | **No** | — | — | — | — |
-| Renewal reminder notification | No | — | — | — | — |
+| Renewal charging (auto-debit) | Yes | Yes | Yes | No | **No** |
+| Renewal reminder notification | Yes | Yes | n/a | n/a | n/a |
 
 Expiry is enforced: a paid plan past `expires_at` becomes `EXPIRED`, and quotas fall back to the
-free tier. There is **no automatic renewal charge**; renewal requires a new payment because no
-mandate is stored. Calling this "renewal automation" would be false.
+free tier. Mandate-backed renewal charging is implemented and stub-tested; live activation still
+requires Razorpay sandbox/live credentials and signed webhook delivery.
 
 ## 7. PostgreSQL
 
@@ -128,7 +128,7 @@ mock and weaker than production: no managed database, failover, backup or restor
 
 | Command | Result |
 |---|---|
-| `python -m unittest discover -s tests` | 195 tests, OK (18 skipped: 12 PostgreSQL, 6 live) |
+| `python -m unittest discover -s tests` | 307 tests, OK (26 skipped: 20 PostgreSQL/live/optional infrastructure) |
 | `TEST_DATABASE_URL=... python -m unittest tests.test_postgres` | 12 tests, OK on PostgreSQL 17.12 |
 | `ISG_RUN_LIVE_TESTS=1 LLM_API_KEY=... python -m unittest tests.test_live_llm` | not run: no key |
 | `ISG_RUN_LIVE_TESTS=1 IG_*` live Meta tests | not run: no credentials |
@@ -138,13 +138,18 @@ caused the earlier Unified Login failure on a machine without DNS access.
 
 ## 10. Not implemented
 
-- Automatic renewal charging (needs a payment mandate).
-- Renewal reminders by email.
-- Email verification and password reset.
-- Conversation history for the agents.
-- Structured request logging and metrics.
-- Backup and restore automation.
-- Annual billing.
+The repository Section 10 implementation gaps have been addressed in source:
+
+- Conversation history: implemented and verified with route/store tests.
+- Renewal reminder notifications: implemented with daily jobs and deduped notifications.
+- Email verification and password reset: implemented with hashed, expiring, single-use tokens and optional SMTP delivery.
+- Automatic mandate subscriptions: implemented with signed Razorpay webhooks and provider-first cancellation.
+- Annual billing: implemented as annual plan variants with 365-day expiry and annual mandate cycles.
+- Structured request logging and metrics: implemented as redacted JSON HTTP logs plus an admin-only metrics endpoint.
+- Backup and restore automation: existing encrypted backup/restore tooling is supplemented by a daily, opt-in backup job.
+
+Production/live verification remains separate from source implementation. The annual and mandate features
+require Razorpay plan mappings and live/sandbox verification. SMTP delivery requires deployment SMTP secrets.
 
 ## 11. Blocked by external approval
 
