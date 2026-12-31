@@ -2,16 +2,16 @@
 
 ## Project
 - Repository: mwkrishnaa5/instaplus5
-- Branch: integrate/pr1-pr2-main
-- Integration commits: PR #1 and PR #2 merge commits
+- Branch: postgres-readiness-review
+- Base: main
 - Test command: python -m unittest discover -s tests -q
 
 ## Latest completed test run
 
-- Passed: 345
-- Skipped: 26
+- Passed: 350
+- Skipped: 29
 - Failed: 0
-- Duration: 26.70 seconds
+- Duration: 22.68 seconds
 
 ## Additional verification
 
@@ -23,6 +23,15 @@
 - `npm run test:e2e`: 3 Chromium smoke tests passed.
 - Docker: `docker build -t instaplus5:review .` passed.
 - Container: `/api/live` and `/api/ready` both returned HTTP 200.
+- Disposable PostgreSQL 17.12:
+  fresh install migrated 12 components;
+  repeat apply returned no pending migrations;
+  existing account-v1 row upgrade preserved data;
+  custom-format dump was validated and restored into empty and encrypted-restore targets;
+  restored targets had 38 tables, 21 migration rows and zero unvalidated constraints.
+- Representative legacy SQLite import rehearsal passed for account, marketplace,
+  billing, social, Instagram, Unified Login and token records. Duplicate retry
+  and conflict rollback were verified.
 - Frontend build script: not configured; no production build command is available.
 
 ## Warning
@@ -31,13 +40,14 @@ Using httpx with starlette.testclient is deprecated.
 The warning recommends installing httpx2.
 
 ## Important limitations
-- The 26 skipped tests include optional PostgreSQL/live/provider checks.
-- PostgreSQL integration against a managed production or disposable database is not confirmed.
+- The 29 skipped tests include live/provider checks and any PostgreSQL tests without an explicit disposable target.
+- Managed/remote PostgreSQL and Render production migration are not verified.
 - Real Meta and Razorpay live transactions are not performed.
 - Real SMTP delivery is not performed.
-- Real encrypted backup restore drill is not performed against external infrastructure.
+- Managed external backup storage and production restore ownership are not verified.
 - Passing tests do not establish staging or production readiness.
 
 ## Conclusion
-The integrated branch reported 345 backend tests passed, 26 skipped,
+The integrated branch reported 350 backend tests executed, 29 skipped,
 0 failed, plus 3 passing Chromium smoke tests.
+The explicit loopback disposable PostgreSQL 17.12 suite reported 36 tests passed.

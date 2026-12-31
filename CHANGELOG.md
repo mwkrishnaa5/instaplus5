@@ -26,6 +26,22 @@
 - Added account v2/v3 legacy checksum reconciliation regression coverage.
 - Added Ruff to runtime dependencies and fixed CI/Docker health configuration.
 
+### PostgreSQL readiness verification
+- Fixed PostgreSQL SQL translation by removing SQLite `COLLATE NOCASE` and using
+  `LOWER(...)` ordering for PostgreSQL admin and brand sorts.
+- Explicitly rolled back pooled PostgreSQL connections before return.
+- Verified PostgreSQL 17.12 fresh migration, repeat migration and account-v1
+  upgrade in a loopback disposable Docker database.
+
+### Legacy SQLite import rehearsal
+- Added complete account auxiliary table coverage, Unified Login table mapping,
+  source inventory, unsupported-type rejection and sequence checks.
+- Added a disposable PostgreSQL representative import test covering account,
+  creator, marketplace, billing, webhook, social and token preservation.
+- Verified duplicate replay, conflict rollback and retry behavior.
+- Verified custom-format dump archive listing and encrypted `age` restore into
+  a separate empty disposable PostgreSQL database.
+
 ### Pending feature implementation
 - Account email verification and password reset: versioned account migration, hashed
   expiring single-use recovery tokens, CSRF-protected routes, and optional SMTP delivery.

@@ -163,17 +163,25 @@ The implementation now includes the following audit remediations:
   unvalidated constraints, sequence positions and Fernet token decryptability before
   reporting success.
 
-The following items remain implementation or operational gaps:
+The following items remain external implementation or operational gaps:
 
-- No real PostgreSQL database was contacted. PostgreSQL migration, pool, importer,
-  backup, restore and sequence behavior is BLOCKED until a separately approved
-  disposable PostgreSQL test target is available.
+- PostgreSQL 17.12 has been verified locally against a loopback disposable Docker
+  database. Managed PostgreSQL, remote host approval, Render production migration,
+  importer, PITR and managed restore remain blocked until separately approved targets.
 - The host and database-name safeguards are heuristic. Exact host approval and the
   explicit disposable confirmation remain mandatory for remote targets.
 - Production backup/PITR configuration, encryption-key custody, actual row counts,
   sequence state and cutover ownership are unknown and require manual approval.
 
 ### Implemented in this source pass
+
+- PostgreSQL 17.12 disposable verification completed against loopback Docker:
+  fresh migration install, repeat migration, existing account-v1 upgrade,
+  rollback-safety, store initialisation, concurrency, tenant isolation,
+  case-insensitive sorting, and custom-format dump/restore.
+- Encrypted restore drill completed with `age` inside the disposable PostgreSQL
+  container: 21 migration ledger rows, 38 public tables, and zero unvalidated
+  constraints were restored and verified.
 
 - Account migrations are sequential and reconciled: v2 adds registration/provider/
   moderation fields, while v3 adds `email_verified` and recovery tokens. The
@@ -187,6 +195,28 @@ The following items remain implementation or operational gaps:
 - Restore remains an explicit review/drill operation and is never invoked automatically.
 - SMTP, backup and database settings are represented in `.env.example` and `render.yaml`;
   deployment secrets remain unset and must be configured outside source control.
+- Legacy SQLite import coverage now includes account auxiliary tables,
+  marketplace, evidence, billing, social, competitors, jobs, conversations,
+  notifications, lookup, and both token stores. `cache.db` and `db_migrations`
+  are intentionally excluded. `db_migrations` is rebuilt from the migration
+  catalog rather than copied from SQLite.
+- Disposable representative import rehearsal verified source-to-target
+  reconciliation, duplicate replay, interrupted-import rollback, account,
+  subscription, payment, webhook, creator, social, and token preservation.
+
+### Remaining SQLite-only dependencies
+
+- `app/cache.py` is intentionally SQLite-only disposable profile TTL cache.
+  It is not business data and is excluded from PostgreSQL backup/import.
+- `scripts/db_backup.py` retains SQLite online snapshot support for legacy
+  SQLite sources and local/development backups.
+- `scripts/db_import.py` is an SQLite-source-to-PostgreSQL importer.
+- `scripts/delete_lookup_data.py` operates on legacy SQLite lookup/cache files.
+- `scripts/migrate_legacy_tokens.py` operates on legacy local SQLite token stores.
+- `scripts/db_restore_drill.py` restores PostgreSQL archives and inspects
+  PostgreSQL constraints/sequences; its encrypted identity and target remain external.
+- Backup restore remains blocked for production until an approved disposable target,
+  protected `age` identity, and production backup owner are available.
 
 ### Token key operations
 

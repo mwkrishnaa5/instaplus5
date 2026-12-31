@@ -10,7 +10,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 SOURCE_TABLES: dict[str, tuple[str, ...]] = {
-    "accounts.db": ("users", "sessions"),
+    "accounts.db": (
+        "users", "sessions", "provider_identities", "login_events",
+        "moderation_notes", "account_recovery_tokens",
+    ),
     "marketplace.db": (
         "creator_profiles", "brand_profiles", "creator_snapshots", "brand_snapshots",
         "campaigns", "applications", "collaborations", "deliverables", "payments",
@@ -30,11 +33,12 @@ SOURCE_TABLES: dict[str, tuple[str, ...]] = {
     "notifications.db": ("notifications",),
     "lookups.db": ("lookups",),
     "instagram_login.db": ("instagram_login",),
-    "unified_login.db": ("instagram_login",),
+    "unified_login.db": ("unified_login",),
 }
 
 TABLE_ORDER = (
-    "users", "sessions", "creator_profiles", "brand_profiles", "creator_snapshots",
+    "users", "sessions", "provider_identities", "login_events", "moderation_notes",
+    "account_recovery_tokens", "creator_profiles", "brand_profiles", "creator_snapshots",
     "brand_snapshots", "campaigns", "applications", "collaborations", "deliverables",
     "payments", "shortlists", "audit", "metric_snapshots", "media_items",
     "subscriptions", "subscription_orders", "mandates", "webhook_events", "usage_counters",
@@ -42,6 +46,8 @@ TABLE_ORDER = (
     "competitor_accounts", "competitor_snapshots", "jobs", "conversations",
     "conversation_messages", "notifications", "lookups", "instagram_login", "unified_login",
 )
+
+MIGRATION_METADATA_TABLES = {"db_migrations"}
 
 
 class ImportSafetyError(RuntimeError):
@@ -72,6 +78,52 @@ def validate_target(url: str, environ: dict[str, str]) -> tuple[str, str]:
     return host, database
 
 
+def inventory_source_databases(source_dir: Path) -> dict[str, dict[str, object]]:
+    inventory: dict[str, dict[str, object]] = {}
+    for path in sorted(source_dir.glob("*.db")):
+        uri = f"{path.resolve().as_uri()}?mode=ro"
+        with sqlite3.connect(uri, uri=True) as source:
+            source.row_factory = sqlite3.Row
+            tables = [
+                dict(row)
+                for row in source.execute(
+                    "SELECT name, sql FROM sqlite_master"
+                    " WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                    " ORDER BY name"
+                )
+            ]
+            table_report: dict[str, object] = {}
+            for table in tables:
+                name = str(table["name"])
+                count = int(
+                    source.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0]
+                )
+                columns = [
+                    str(row["name"])
+                    for row in source.execute(
+                        f'PRAGMA table_info("{name}")'
+                    )
+                ]
+                table_report[name] = {"row_count": count, "columns": columns}
+            expected = set(
+                SOURCE_TABLES.get(path.name, ())
+            )
+            actual = set(table_report)
+            migration_metadata = actual & MIGRATION_METADATA_TABLES
+            skipped = sorted(
+                actual - expected - migration_metadata
+                if path.name != "cache.db"
+                else []
+            )
+            inventory[path.name] = {
+                "tables": table_report,
+                "imported_tables": sorted(actual & expected),
+                "unmapped_tables": skipped,
+                "migration_metadata_tables": sorted(migration_metadata),
+            }
+    return inventory
+
+
 def _source_rows(source_dir: Path) -> dict[str, list[dict[str, object]]]:
     rows_by_table: dict[str, list[dict[str, object]]] = {}
     for filename, tables in SOURCE_TABLES.items():
@@ -95,6 +147,19 @@ def _source_rows(source_dir: Path) -> dict[str, list[dict[str, object]]]:
                     raise ImportSafetyError("multiple source files map to one target table")
                 rows_by_table[target_table] = rows
     return rows_by_table
+
+
+def _validate_supported_row_types(
+    rows_by_table: dict[str, list[dict[str, object]]]
+) -> None:
+    for table, rows in rows_by_table.items():
+        for row in rows:
+            for column, value in row.items():
+                if value is None or isinstance(value, (str, int, float)):
+                    continue
+                raise ImportSafetyError(
+                    f"unsupported source value type in table {table}.{column}"
+                )
 
 
 def _validate_tokens(
@@ -177,6 +242,14 @@ def _verify_sequences(target: object, table_names: tuple[str, ...] = TABLE_ORDER
             "SELECT to_regclass(%s) AS name", (table,)
         ).fetchone()["name"]
         if not exists:
+            continue
+        id_column = target.execute(
+            "SELECT 1 FROM information_schema.columns"
+            " WHERE table_schema=current_schema() AND table_name=%s"
+            " AND column_name='id'",
+            (table,),
+        ).fetchone()
+        if not id_column:
             continue
         sequence = target.execute(
             "SELECT pg_get_serial_sequence(%s, 'id') AS name", (table,)
@@ -324,11 +397,13 @@ def main() -> int:
         rows_by_table = _source_rows(args.source_dir)
         if not rows_by_table:
             raise ImportSafetyError("no recognized SQLite source databases were found")
+        _validate_supported_row_types(rows_by_table)
         legacy_plaintext = _validate_tokens(rows_by_table)
         if not args.apply:
             print(json.dumps({
                 "mode": "dry-run",
                 "tables": {table: len(rows) for table, rows in rows_by_table.items()},
+                "inventory": inventory_source_databases(args.source_dir),
                 "token_values": "validated in memory; never displayed",
             }, sort_keys=True))
             return 0

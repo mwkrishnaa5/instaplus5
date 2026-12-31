@@ -344,7 +344,11 @@ class MarketStore:
         if q:
             sql += " AND (brand_name LIKE ? OR about LIKE ? OR website LIKE ?)"
             args += [f"%{q}%", f"%{q}%", f"%{q}%"]
-        order = "created_at DESC" if sort == "recent" else "brand_name COLLATE NOCASE ASC"
+        order = (
+            "created_at DESC"
+            if sort == "recent"
+            else ("LOWER(brand_name) ASC" if is_postgres() else "brand_name COLLATE NOCASE ASC")
+        )
         sql += f" ORDER BY {order} LIMIT 60"
         return [dict(r) for r in self._db.execute(sql, args).fetchall()]
 

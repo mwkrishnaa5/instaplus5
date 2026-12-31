@@ -200,6 +200,7 @@ def main() -> int:
             return 2
 
     os.environ["DATABASE_URL"] = url
+    from app.db import close_pool
     try:
         conn = connect(Path("data") / "migration-status-unused.db")
         try:
@@ -233,6 +234,8 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001 - do not disclose database errors
         print(f"migration command failed ({type(exc).__name__})")
         return 1
+    finally:
+        close_pool()
 
 
 if __name__ == "__main__":
