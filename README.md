@@ -257,6 +257,9 @@ timestamp, verification status, profile URL and status.
 | `RATE_LIMIT_PER_MINUTE` | `60` | Per-IP limit on search/profile |
 | `REQUEST_TIMEOUT` | `15` | Upstream timeout in seconds |
 | `BASE_URL` | `https://instastorygo.com` | Canonical URLs, OAuth redirect and cookies; localhost is for local development only |
+| `ADSENSE_CLIENT` | empty | Valid Google AdSense publisher ID (`ca-pub-` followed by 16 digits); enables the AdSense loader and generated `/ads.txt` |
+| `ADSENSE_PUBLISHER_ID` | empty | AdSense publisher ID (`pub-` or `ca-pub-` followed by 16 digits); generated `/ads.txt` record |
+| `ADSENSE_ADS_TXT` | empty | Optional complete `/ads.txt` content when additional seller records are required |
 | `DATA_DIR` | `data` | Cache, audit log and token database |
 | `DATABASE_URL` | empty | PostgreSQL URL; SQLite files are used when empty |
 | `TOKEN_ENCRYPTION_KEY` | empty | Fernet key for Instagram tokens; connect is refused without it |

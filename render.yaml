@@ -4,13 +4,22 @@ services:
     runtime: docker
     plan: free
     region: frankfurt
-    healthCheckPath: /api/health
+    healthCheckPath: /api/ready
     autoDeploy: true
     envVars:
-      # Required after the first deploy: the onrender.com origin.
+      # Canonical public origin, including the custom production domain.
       - key: BASE_URL
+        value: https://instastorygo.com
+      # AdSense publisher ID. Leave unset until the account is approved.
+      - key: ADSENSE_PUBLISHER_ID
         sync: false
-      # Free instances have no disk; /tmp is writable and ephemeral.
+      # Google AdSense publisher ID; leave unset until the site is approved.
+      - key: ADSENSE_CLIENT
+        sync: false
+      # Optional full ads.txt content for additional authorized sellers.
+      - key: ADSENSE_ADS_TXT
+        sync: false
+      # Free instances have no persistent disk; /tmp is writable and ephemeral.
       - key: DATA_DIR
         value: /tmp/data
       - key: PROVIDER
@@ -25,7 +34,8 @@ services:
       # Encrypts stored OAuth tokens. Set once; changing it breaks existing tokens.
       - key: TOKEN_ENCRYPTION_KEY
         sync: false
-      # Optional: Postgres connection string. Without it, SQLite in /tmp is wiped on restart.
+      # Required in production: managed PostgreSQL connection string.
+      # Do not deploy without an approved persistent database.
       - key: DATABASE_URL
         sync: false
       # Optional: OpenAI-compatible endpoint for the AI agents.

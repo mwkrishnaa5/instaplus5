@@ -9,6 +9,8 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -23,7 +25,7 @@ class MandateStub(BaseHTTPRequestHandler):
     create_calls = 0
     cancel_calls = 0
     counter = 0
-    last_payload: dict = {}
+    last_payload: ClassVar[dict] = {}
 
     def log_message(self, *args):
         pass
@@ -164,7 +166,7 @@ class MandateTests(unittest.TestCase):
 
     def test_creation_does_not_activate_plan(self):
         creator, client = self.creator("m-create@example.com", "mcreate")
-        page, subscription_id = self.create_mandate(client)
+        _page, subscription_id = self.create_mandate(client)
         self.assertTrue(subscription_id)
         mandate = webapp.billing.mandate("creator", creator["id"])
         self.assertEqual(mandate["status"], "CREATED")
@@ -221,6 +223,25 @@ class MandateTests(unittest.TestCase):
         notes = [n for n in webapp.notifications.list("creator", creator["id"], 50)
                  if n["kind"] == "subscription"]
         self.assertEqual(len(notes), 1)
+
+    def test_failed_activation_can_be_retried(self):
+        creator, client = self.creator("m-retry@example.com", "mretry")
+        _, subscription_id = self.create_mandate(client)
+        current_end = int(time.time()) + 20 * 86400
+        event_id = "evt_retry_activation"
+        with patch.object(webapp.billing, "activate_until",
+                          side_effect=RuntimeError("temporary database failure")):
+            first = self.webhook("subscription.activated", subscription_id,
+                                 event_id=event_id, current_end=current_end)
+        self.assertEqual(first.status_code, 500)
+        self.assertEqual(webapp.billing.entitlement("creator", creator["id"])["plan"],
+                         "creator_free")
+
+        second = self.webhook("subscription.activated", subscription_id,
+                              event_id=event_id, current_end=current_end)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(webapp.billing.current("creator", creator["id"])["status"],
+                         "ACTIVE")
 
     def test_charge_extends_access(self):
         creator, client = self.creator("m-charge@example.com", "mcharge")

@@ -32,6 +32,13 @@
       <p>{% if mode == 'signup' %}Choose your workspace. You can connect Instagram later.{% else %}Log in to your InstaStoryGo workspace.{% endif %}</p>
       {% if error %}<div class="alert alert-error">{{ icon('alert', 16) }}<span>{{ error }}</span></div>{% endif %}
       {% if mode == 'signup' %}
+      <div class="auth-providers" aria-label="Social registration">
+        <a class="btn btn-ghost btn-block" href="/auth/social/google/start?role={{ role }}">Continue with Google</a>
+        <a class="btn btn-ghost btn-block" href="/auth/social/apple/start?role={{ role }}">Continue with Apple</a>
+        <a class="btn btn-ghost btn-block" href="/auth/social/facebook/start?role={{ role }}">Continue with Facebook</a>
+        <a class="btn btn-ghost btn-block" href="/auth/social/x/start?role={{ role }}">Continue with X</a>
+      </div>
+      <div class="auth-divider"><span>or use email</span></div>
       <form method="post" action="/signup" data-validate>
         <input type="hidden" name="csrf" value="{{ csrf_token }}">
         <div class="role-toggle">
@@ -47,10 +54,35 @@
         <label class="field"><span>Name</span><input name="name" value="{{ values.name|default('') }}" required maxlength="80" autocomplete="name"></label>
         <label class="field"><span>Email</span><input type="email" name="email" value="{{ values.email|default('') }}" required autocomplete="email"></label>
         <label class="field"><span>Password</span><input type="password" name="password" required minlength="8" autocomplete="new-password"><small>At least 8 characters.</small></label>
+        <div class="grid-2">
+          <label class="field"><span>Phone <small>optional</small></span><input name="phone" value="{{ values.phone|default('') }}" autocomplete="tel"></label>
+          <label class="field"><span>Country <small>optional</small></span><input name="country" value="{{ values.country|default('') }}" autocomplete="country-name"></label>
+        </div>
+        <div class="grid-2">
+          <label class="field"><span>State <small>optional</small></span><input name="state" value="{{ values.state|default('') }}" autocomplete="address-level1"></label>
+          <label class="field"><span>City <small>optional</small></span><input name="city" value="{{ values.city|default('') }}" autocomplete="address-level2"></label>
+        </div>
+        {% if role == 'creator' %}
+        <label class="field"><span>Instagram username <small>optional</small></span><input name="ig_username" value="{{ values.ig_username|default('') }}" placeholder="@username" autocomplete="off"></label>
+        <label class="field"><span>Niche/category</span><select name="category" class="select"><option value="">Choose a category</option>{% for category in categories %}<option value="{{ category }}" {% if values.category|default('') == category %}selected{% endif %}>{{ category }}</option>{% endfor %}</select></label>
+        {% else %}
+        <label class="field"><span>Company / brand name</span><input name="brand_name" value="{{ values.brand_name|default('') }}" autocomplete="organization"></label>
+        <label class="field"><span>Company website <small>optional</small></span><input type="url" name="website" value="{{ values.website|default('') }}" autocomplete="url" placeholder="https://"></label>
+        <label class="field"><span>Business category</span><select name="category" class="select"><option value="">Choose a category</option>{% for category in categories %}<option value="{{ category }}" {% if values.category|default('') == category %}selected{% endif %}>{{ category }}</option>{% endfor %}</select></label>
+        {% endif %}
+        <label class="check-row"><input type="checkbox" name="terms" value="1" required><span>I agree to the <a href="/terms/" target="_blank">Terms</a>.</span></label>
+        <label class="check-row"><input type="checkbox" name="privacy" value="1" required><span>I agree to the <a href="/privacy/" target="_blank">Privacy Policy</a>.</span></label>
         <button class="btn btn-primary btn-block btn-lg" type="submit">Create account</button>
       </form>
       <p class="auth-switch">Already registered? <a href="/login">Log in</a></p>
       {% else %}
+      <div class="auth-providers" aria-label="Social login">
+        <a class="btn btn-ghost btn-block" href="/auth/social/google/start?mode=login">Continue with Google</a>
+        <a class="btn btn-ghost btn-block" href="/auth/social/apple/start?mode=login">Continue with Apple</a>
+        <a class="btn btn-ghost btn-block" href="/auth/social/facebook/start?mode=login">Continue with Facebook</a>
+        <a class="btn btn-ghost btn-block" href="/auth/social/x/start?mode=login">Continue with X</a>
+      </div>
+      <div class="auth-divider"><span>or use email</span></div>
       <form method="post" action="/login" data-validate>
         <input type="hidden" name="csrf" value="{{ csrf_token }}">
         <label class="field"><span>Email</span><input type="email" name="email" value="{{ values.email|default('') }}" required autocomplete="email"></label>

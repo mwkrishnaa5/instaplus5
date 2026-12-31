@@ -45,7 +45,8 @@ def _budget_part(creator: dict[str, Any], campaign: dict[str, Any] | None,
     budget = (campaign or {}).get("budget_cents") or 0
     if not budget:
         return 0, "no campaign budget to compare"
-    past = [h.get("amount_cents") or 0 for h in history if h.get("creator_id") == creator["id"]]
+    past = [h.get("agreed_cents") or h.get("amount_cents") or 0
+            for h in history if h.get("creator_id") == creator["id"]]
     past = [p for p in past if p]
     if not past:
         return 0, "no past payment record; budget fit unknown"

@@ -85,7 +85,8 @@ class ConversationLLMTests(unittest.TestCase):
         token = csrf(client.get(f"/signup?role={role}").text)
 
         client.post("/signup", data={"name": email, "email": email, "password": "password123",
-                                     "role": role, "csrf": token}, follow_redirects=False)
+                                     "role": role, "terms": "1", "privacy": "1",
+                                     "csrf": token}, follow_redirects=False)
         if role == "creator":
             token = csrf(client.get("/app/creator/profile").text)
             client.post("/app/creator/profile", data={

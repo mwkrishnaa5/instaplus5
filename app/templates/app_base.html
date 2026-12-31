@@ -27,6 +27,7 @@
         <span class="side-group-label">Workspace</span>
         <a class="side-link {{ 'is-active' if path == '/app/' }}" href="/app/">{{ icon('home') }} Overview</a>
         <a class="side-link {{ 'is-active' if path.startswith('/app/opportunities') }}" href="/app/opportunities">{{ icon('megaphone') }} Opportunities</a>
+        <a class="side-link {{ 'is-active' if path.startswith('/app/brands') }}" href="/app/brands">{{ icon('building') }} Brand discovery</a>
         <a class="side-link {{ 'is-active' if path.startswith('/app/collaborations') }}" href="/app/collaborations">{{ icon('handshake') }} Collaborations</a>
         <a class="side-link {{ 'is-active' if path.startswith('/app/payments') }}" href="/app/payments">{{ icon('wallet') }} Earnings</a>
       </div>
@@ -72,6 +73,7 @@
       <div class="side-group">
         <span class="side-group-label">Admin</span>
         <a class="side-link {{ 'is-active' if path == '/admin' }}" href="/admin">{{ icon('grid') }} Overview</a>
+        <a class="side-link {{ 'is-active' if path.startswith('/admin/users') }}" href="/admin/users">{{ icon('user') }} User Management</a>
         <a class="side-link {{ 'is-active' if path.startswith('/admin/jobs') }}" href="/admin/jobs">{{ icon('layers') }} Operations</a>
         <a class="side-link" href="/">{{ icon('globe') }} Public site</a>
       </div>

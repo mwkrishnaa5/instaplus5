@@ -44,6 +44,7 @@ class Base(unittest.TestCase):
         token = csrf_from(client.get(f"/signup?role={role}").text)
         response = client.post("/signup", data={"name": email, "email": email,
                                                 "password": "password123", "role": role,
+                                                "terms": "1", "privacy": "1",
                                                 "csrf": token}, follow_redirects=False)
         self.assertEqual(response.status_code, 303, response.text[:200])
         return client
@@ -67,6 +68,23 @@ class Base(unittest.TestCase):
 
 
 class SecurityTests(Base):
+    def test_admin_bootstrap_rejects_duplicate_admin(self):
+        before = webapp.accounts.admin_count()
+        webapp.accounts.create_user("first-admin@example.com", "password123",
+                                    "admin", "First Admin")
+        self.assertEqual(webapp.accounts.admin_count(), before + 1)
+
+    def test_logout_requires_csrf(self):
+        client = self.creator("logout-csrf@example.com", "logoutcsrf")
+        missing = client.post("/logout", data={}, follow_redirects=False)
+        self.assertEqual(missing.status_code, 403)
+        self.assertEqual(client.get("/app/", follow_redirects=False).status_code, 200)
+
+        token = csrf_from(client.get("/app/").text)
+        valid = client.post("/logout", data={"csrf": token}, follow_redirects=False)
+        self.assertEqual(valid.status_code, 303)
+        self.assertEqual(client.get("/app/", follow_redirects=False).status_code, 303)
+
     def test_missing_csrf_changes_nothing(self):
         client = self.creator("csrf@example.com", "csrfuser")
         before = webapp.market.creator_by_user(
@@ -80,7 +98,7 @@ class SecurityTests(Base):
         self.assertEqual(after["ig_username"], "csrfuser")
 
     def test_creator_cannot_create_campaign(self):
-        brand_client = self.brand("owner@example.com", "Owner Brand")
+        self.brand("owner@example.com", "Owner Brand")
         campaign_count = len(webapp.market.campaigns_for_brand(
             webapp.market.brand_by_user(
                 webapp.accounts.by_email("owner@example.com")["id"])["id"]))

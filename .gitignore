@@ -5,3 +5,9 @@ __pycache__/
 data/*.db
 data/*.db-*
 server.log
+node_modules/
+test-results/
+playwright-report/
+migration-status.txt
+migration-status.txt
+.vscode/

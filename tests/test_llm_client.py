@@ -4,13 +4,14 @@ import json
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import ClassVar
 
 from app.ai import LLM
 
 
 class Handler(BaseHTTPRequestHandler):
-    plan: list[tuple[int, dict]] = []
-    requests: list[dict] = []
+    plan: ClassVar[list[tuple[int, dict]]] = []
+    requests: ClassVar[list[dict]] = []
 
     def log_message(self, *args):  # silence the test server
         pass

@@ -12,8 +12,9 @@ from app.db import Migrations, _is_production_environment, connect, is_postgres
 
 def migration_catalog():
     from app.accounts import SCHEMA as accounts
+    from app.accounts import _upgrade_account_registration_v2
     from app.billing import SCHEMA as billing
-    from app.billing import _upgrade_subscription_expiry
+    from app.billing import _upgrade_subscription_expiry, _upgrade_webhook_events
     from app.competitors import SCHEMA as competitors
     from app.competitors import _upgrade_sync_state
     from app.conversations import SCHEMA as conversations
@@ -24,6 +25,7 @@ def migration_catalog():
     )
     from app.jobs import SCHEMA as jobs
     from app.market import SCHEMA as market
+    from app.market import _upgrade_profile_registration_v2
     from app.notifications import SCHEMA as notifications
     from app.social import SCHEMA as social
     from app.social import _upgrade_social_constraints
@@ -31,8 +33,14 @@ def migration_catalog():
     from app.tokens import schema_for
 
     return {
-        "accounts": {1: accounts},
-        "market": {1: market},
+        "accounts": {
+            1: accounts,
+            2: ("account_registration_fields_v2", _upgrade_account_registration_v2),
+        },
+        "market": {
+            1: market,
+            2: ("profile_registration_fields_v2", _upgrade_profile_registration_v2),
+        },
         "evidence": {
             1: evidence,
             2: ("media_metric_availability_v2", _upgrade_media_metric_availability),
@@ -42,6 +50,8 @@ def migration_catalog():
             1: billing,
             2: ("subscription_expiry_and_cancellation_columns_v2",
                 _upgrade_subscription_expiry),
+            3: ("webhook_event_processing_lifecycle_v3",
+                _upgrade_webhook_events),
         },
         "social": {
             1: social,

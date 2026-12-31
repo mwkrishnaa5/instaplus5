@@ -1,0 +1,56 @@
+{% extends "app_base.html" %}
+{% from "_ui.html" import icon, badge, avatar, empty %}
+{% block page_kicker %}Admin{% endblock %}
+{% block page_title %}User Management{% endblock %}
+{% block app_content %}
+<div class="page-head">
+  <div><span class="page-kicker">Administration</span><h1>User Management</h1><p>{{ total }} matching registration records.</p></div>
+  <div class="actions">
+    <a class="btn btn-ghost" href="/admin/users.csv?q={{ filters.q|default('') }}&role={{ filters.role|default('') }}&provider={{ filters.provider|default('') }}&verification_status={{ filters.verification_status|default('') }}&account_status={{ filters.account_status|default('') }}">Export CSV</a>
+  </div>
+</div>
+
+<form method="get" action="/admin/users" class="panel panel-form" style="padding:16px">
+  <div class="grid-4">
+    <label class="field"><span>Search</span><input name="q" value="{{ filters.q|default('') }}" placeholder="Name, email, ID or company"></label>
+    <label class="field"><span>Role</span><select name="role" class="select"><option value="">All users</option><option value="creator" {% if filters.role|default('') == 'creator' %}selected{% endif %}>Creators</option><option value="brand" {% if filters.role|default('') == 'brand' %}selected{% endif %}>Brands</option></select></label>
+    <label class="field"><span>Provider</span><select name="provider" class="select"><option value="">All providers</option>{% for value in ('email','google','apple','facebook','x') %}<option value="{{ value }}" {% if filters.provider|default('') == value %}selected{% endif %}>{{ value|title }}</option>{% endfor %}</select></label>
+    <label class="field"><span>Verification</span><select name="verification_status" class="select"><option value="">All statuses</option>{% for value in ('PENDING','VERIFIED','REJECTED') %}<option value="{{ value }}" {% if filters.verification_status|default('') == value %}selected{% endif %}>{{ value|title }}</option>{% endfor %}</select></label>
+  </div>
+  <div class="grid-4 mt-2">
+    <label class="field"><span>Account status</span><select name="account_status" class="select"><option value="">All statuses</option>{% for value in ('ACTIVE','SUSPENDED','REJECTED') %}<option value="{{ value }}" {% if filters.account_status|default('') == value %}selected{% endif %}>{{ value|title }}</option>{% endfor %}</select></label>
+    <label class="field"><span>Registered from</span><input type="date" name="date_from" value="{{ filters.date_from|default('') }}"></label>
+    <label class="field"><span>Registered to</span><input type="date" name="date_to" value="{{ filters.date_to|default('') }}"></label>
+    <label class="field"><span>Sort</span><select name="sort" class="select"><option value="created_at_desc">Newest</option><option value="created_at_asc" {% if filters.sort|default('') == 'created_at_asc' %}selected{% endif %}>Oldest</option><option value="name" {% if filters.sort|default('') == 'name' %}selected{% endif %}>Name</option><option value="last_login" {% if filters.sort|default('') == 'last_login' %}selected{% endif %}>Last login</option></select></label>
+  </div>
+  <div class="form-actions"><button class="btn btn-primary" type="submit">Apply filters</button></div>
+</form>
+
+<div class="grid-2 mt-3">
+  <section class="panel panel-flush">
+    <div class="panel-head"><h2>Creators</h2><span class="muted">{{ creators|length }} profiles</span></div>
+    <div class="table-wrap"><table class="data-table"><thead><tr><th>ID</th><th>Name</th><th>Instagram</th><th>Niche</th><th>Status</th></tr></thead><tbody>
+    {% for c in creators %}
+    <tr><td class="mono">{{ c.id }}</td><td><a href="/admin/users/{{ c.user_id }}"><b>{{ c.display_name }}</b></a></td><td>{{ c.ig_username or '—' }}</td><td>{{ c.category or '—' }}</td><td>{{ badge(c.verification_status or 'PENDING') }}</td></tr>
+    {% else %}<tr><td colspan="5">{{ empty('No creator records') }}</td></tr>{% endfor %}
+    </tbody></table></div>
+  </section>
+  <section class="panel panel-flush">
+    <div class="panel-head"><h2>Brands</h2><span class="muted">{{ brands|length }} profiles</span></div>
+    <div class="table-wrap"><table class="data-table"><thead><tr><th>ID</th><th>Company</th><th>Website</th><th>Industry</th><th>Status</th></tr></thead><tbody>
+    {% for b in brands %}
+    <tr><td class="mono">{{ b.id }}</td><td><a href="/admin/users/{{ b.user_id }}"><b>{{ b.brand_name }}</b></a></td><td class="muted">{{ b.website or '—' }}</td><td>{{ b.category or '—' }}</td><td>{{ badge(b.verification_status or 'PENDING') }}</td></tr>
+    {% else %}<tr><td colspan="5">{{ empty('No brand records') }}</td></tr>{% endfor %}
+    </tbody></table></div>
+  </section>
+</div>
+
+<section class="panel panel-flush mt-3">
+  <div class="panel-head"><h2>All users</h2><span class="muted">{{ total }} total</span></div>
+  <div class="table-wrap"><table class="data-table"><thead><tr><th>User ID</th><th>Name</th><th>Email</th><th>Role</th><th>Provider</th><th>Registered</th><th>Last login</th><th>Account</th><th>Verification</th></tr></thead><tbody>
+  {% for u in users %}
+  <tr><td class="mono"><a href="/admin/users/{{ u.id }}">{{ u.id }}</a></td><td><div class="cell-main">{{ avatar(u.name, 'sm') }}<b>{{ u.name }}</b></div></td><td>{{ u.email or '—' }}</td><td>{{ badge(u.role) }}</td><td>{{ u.provider or 'email' }}</td><td class="muted">{{ u.created_at|datetimeformat }}</td><td class="muted">{{ u.last_login_at|datetimeformat if u.last_login_at else '—' }}</td><td>{{ badge(u.account_status or 'ACTIVE') }}</td><td>{{ badge(u.verification_status or 'PENDING') }}</td></tr>
+  {% else %}<tr><td colspan="9">{{ empty('No matching users') }}</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endblock %}

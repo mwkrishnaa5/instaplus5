@@ -20,4 +20,7 @@ RUN mkdir -p /data
 
 EXPOSE 8000
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${PORT:-8000}/api/live', timeout=3)" || exit 1
+
 CMD ["sh", "-c", "set -e; if [ \"${ISG_RENDER_TEST_MIGRATIONS:-}\" = \"1\" ]; then python -m scripts.db_migrate --render-test-apply; fi; exec python -m uvicorn app.main:app --host 0.0.0.0 --port \"${PORT:-8000}\" --proxy-headers --forwarded-allow-ips=\"*\""]

@@ -93,6 +93,22 @@ def _upgrade_subscription_expiry(conn: Any) -> None:
     ensure_column(conn, "subscriptions", "cancelled_at", "INTEGER", commit=False)
 
 
+def _upgrade_webhook_events(conn: Any) -> None:
+    ensure_column(conn, "webhook_events", "status", "TEXT", commit=False)
+    ensure_column(conn, "webhook_events", "attempts", "INTEGER", commit=False)
+    ensure_column(conn, "webhook_events", "last_error", "TEXT", commit=False)
+    ensure_column(conn, "webhook_events", "completed_at", "INTEGER", commit=False)
+    conn.execute(
+        "UPDATE webhook_events SET status='COMPLETED' WHERE status IS NULL OR status=''"
+    )
+    conn.execute(
+        "UPDATE webhook_events SET attempts=1 WHERE attempts IS NULL"
+    )
+    conn.execute(
+        "UPDATE webhook_events SET last_error='' WHERE last_error IS NULL"
+    )
+
+
 class SubscriptionStore:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -101,6 +117,7 @@ class SubscriptionStore:
         Migrations(self._db, "billing").run({
             1: SCHEMA,
             2: ("subscription_expiry_and_cancellation_columns_v2", _upgrade_subscription_expiry),
+            3: ("webhook_event_processing_lifecycle_v3", _upgrade_webhook_events),
         })
 
     def current(self, owner_type: str, owner_id: int) -> dict[str, Any]:
@@ -233,15 +250,53 @@ class SubscriptionStore:
         self._db.commit()
 
     def claim_event(self, event_id: str, provider: str = "razorpay") -> bool:
-        """True the first time an event is seen; False for a replay."""
+        """Claim a new or failed event; completed and concurrent events are duplicates."""
+        lock_clause = " FOR UPDATE" if is_postgres() else ""
+        now = int(time.time())
         try:
             with self._lock, atomic(self._db, immediate=True):
+                row = self._db.execute(
+                    "SELECT status, attempts FROM webhook_events"
+                    " WHERE event_id=? AND provider=?" + lock_clause,
+                    (event_id, provider),
+                ).fetchone()
+                if row is not None:
+                    status = str(row["status"] or "")
+                    if status == "COMPLETED" or status == "PROCESSING":
+                        return False
+                    attempts = int(row["attempts"] or 0) + 1
+                    self._db.execute(
+                        "UPDATE webhook_events SET status='PROCESSING', attempts=?,"
+                        " last_error='', received_at=? WHERE event_id=? AND provider=?",
+                        (attempts, now, event_id, provider),
+                    )
+                    return True
                 self._db.execute(
-                    "INSERT INTO webhook_events(event_id, provider, received_at) VALUES(?,?,?)",
-                    (event_id, provider, int(time.time())))
+                    "INSERT INTO webhook_events(event_id, provider, received_at,"
+                    " status, attempts, last_error) VALUES(?,?,?,?,1,'')",
+                    (event_id, provider, now, "PROCESSING"),
+                )
+                return True
         except integrity_error_types():
             return False
-        return True
+
+    def complete_event(self, event_id: str, provider: str = "razorpay") -> None:
+        with self._lock, atomic(self._db, immediate=True):
+            self._db.execute(
+                "UPDATE webhook_events SET status='COMPLETED', last_error='',"
+                " completed_at=? WHERE event_id=? AND provider=?",
+                (int(time.time()), event_id, provider),
+            )
+
+    def fail_event(self, event_id: str, error: str,
+                   provider: str = "razorpay") -> None:
+        message = str(error or "processing failed")[:500]
+        with self._lock, atomic(self._db, immediate=True):
+            self._db.execute(
+                "UPDATE webhook_events SET status='FAILED', last_error=?"
+                " WHERE event_id=? AND provider=?",
+                (message, event_id, provider),
+            )
 
     def mark_refunded(self, order_id: str) -> None:
         lock_clause = " FOR UPDATE" if is_postgres() else ""
@@ -350,10 +405,14 @@ class SubscriptionStore:
         return self.used(owner_type, owner_id, feature) < int(limit)
 
     def consume(self, owner_type: str, owner_id: int, feature: str) -> bool:
+        return self.consume_period(owner_type, owner_id, feature,
+                                   time.strftime("%Y-%m-%d"))
+
+    def consume_period(self, owner_type: str, owner_id: int, feature: str,
+                       period: str) -> bool:
         limit = self.entitlement(owner_type, owner_id)["limits"].get(feature)
         if limit is None or int(limit) <= 0:
             return False
-        period = time.strftime("%Y-%m-%d")
         with self._lock, atomic(self._db, immediate=True):
             cursor = self._db.execute(
                 "INSERT INTO usage_counters(owner_type, owner_id, feature, period, used)"

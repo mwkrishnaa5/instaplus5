@@ -13,7 +13,7 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from . import payments_gateway as gateway
@@ -27,9 +27,9 @@ from .evidence import EvidenceStore
 from .insights import audience_report, content_report, recommendations
 from .instagram import (
     InstagramError,
+    assigned_instagram_accounts,
     authorize_url,
     exchange_code,
-    long_lived_token,
     refresh_token,
     sync_account,
 )
@@ -275,7 +275,13 @@ def go(path: str) -> RedirectResponse:
     return RedirectResponse(path, status_code=303)
 
 
-def _login(request: Request, user: Any) -> RedirectResponse:
+def _login(request: Request, user: Any, provider: str = "email") -> RedirectResponse:
+    accounts.record_login(
+        user["id"], provider,
+        request.client.host if request.client else "",
+        request.headers.get("user-agent", ""),
+        True,
+    )
     token = accounts.create_session(user["id"])
     response = go("/app/")
     response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax",
@@ -288,23 +294,67 @@ async def signup_page(request: Request, role: str = "creator") -> Response:
     if current_user(request):
         return go("/app/")
     return render(request, "auth.html", mode="signup",
-                  role=role if role in ("creator", "brand") else "creator", error="", values={})
+                  role=role if role in ("creator", "brand") else "creator",
+                  categories=CATEGORIES, error="", values={})
 
 
 @router.post("/signup")
 async def signup_submit(request: Request) -> Response:
     form = await request.form()
-    values = {k: str(form.get(k, "")) for k in ("name", "email", "role")}
+    values = {k: str(form.get(k, "")) for k in (
+        "name", "email", "role", "phone", "country", "state", "city",
+        "ig_username", "category", "brand_name", "website",
+    )}
     role = values["role"] if values["role"] in ("creator", "brand") else "creator"
     if not _check_csrf(request, form):
         return render(request, "auth.html", status=400, mode="signup", role=role,
-                      error="Your session expired. Please try again.", values=values)
+                      categories=CATEGORIES, error="Your session expired. Please try again.",
+                      values=values)
+    if form.get("terms") != "1" or form.get("privacy") != "1":
+        return render(request, "auth.html", status=400, mode="signup", role=role,
+                      categories=CATEGORIES,
+                      error="You must accept the Terms and Privacy Policy.",
+                      values=values)
+    now = int(time.time())
     try:
         user = accounts.create_user(values["email"], str(form.get("password", "")),
-                                    role, values["name"])
+                                    role, values["name"],
+                                    provider="email",
+                                    account_status="ACTIVE",
+                                    verification_status="PENDING",
+                                    phone=values["phone"],
+                                    country=values["country"],
+                                    state=values["state"],
+                                    city=values["city"],
+                                    terms_accepted_at=now,
+                                    privacy_accepted_at=now)
     except ValueError as exc:
         return render(request, "auth.html", status=400, mode="signup", role=role,
-                      error=str(exc), values=values)
+                      categories=CATEGORIES, error=str(exc), values=values)
+    if role == "creator":
+        market.upsert_creator(
+            user["id"],
+            ig_username=values["ig_username"],
+            display_name=values["name"],
+            category=values["category"],
+            location=", ".join(v for v in (values["city"], values["state"], values["country"]) if v),
+            phone=values["phone"],
+            country=values["country"],
+            state=values["state"],
+            city=values["city"],
+        )
+    else:
+        market.upsert_brand(
+            user["id"],
+            brand_name=values["brand_name"] or values["name"],
+            contact_name=values["name"],
+            website=values["website"],
+            category=values["category"],
+            phone=values["phone"],
+            country=values["country"],
+            state=values["state"],
+            city=values["city"],
+        )
     market.audit(user["id"], "signup", "user", user["id"], {"role": user["role"]})
     return _login(request, user)
 
@@ -325,13 +375,376 @@ async def login_submit(request: Request) -> Response:
                       error="Your session expired. Please try again.", values={"email": email})
     user = accounts.authenticate(email, str(form.get("password", "")))
     if user is None:
+        accounts.record_failed_login(
+            email,
+            "email",
+            request.client.host if request.client else "",
+            request.headers.get("user-agent", ""),
+            "invalid_credentials",
+        )
         return render(request, "auth.html", status=401, mode="login", role="creator",
                       error="Email or password is incorrect.", values={"email": email})
+    if str(user["account_status"] or "ACTIVE") == "SUSPENDED":
+        accounts.record_failed_login(
+            email, "email", request.client.host if request.client else "",
+            request.headers.get("user-agent", ""), "account_suspended")
+        return render(request, "auth.html", status=403, mode="login", role="creator",
+                      error="This account has been suspended.", values={"email": email})
+    if str(user["account_status"] or "ACTIVE") == "REJECTED":
+        accounts.record_failed_login(
+            email, "email", request.client.host if request.client else "",
+            request.headers.get("user-agent", ""), "account_rejected")
+        return render(request, "auth.html", status=403, mode="login", role="creator",
+                      error="This account is not active.", values={"email": email})
     return _login(request, user)
+
+
+@router.get("/auth/social/{provider}/start")
+async def social_auth_start(request: Request, provider: str,
+                            role: str = "creator", mode: str = "signup") -> Response:
+    provider = provider.lower()
+    if provider not in ("google", "apple", "x", "facebook"):
+        return render(request, "auth.html", status=404, mode="login",
+                      role="creator", categories=CATEGORIES,
+                      error="Unknown login provider.", values={})
+    if role not in ("creator", "brand"):
+        role = "creator"
+    state = social.start_state(role, 0)
+    redirect_uri = str(request.url_for("social_auth_callback", provider=provider))
+    from urllib.parse import urlencode
+
+    if provider == "google":
+        client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+        client_secret = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+        if not client_id or not client_secret:
+            return render(request, "auth.html", status=503, mode=mode,
+                          role=role, categories=CATEGORIES,
+                          error="Google login is not configured.",
+                          values={"social_role": role})
+        params = {
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "scope": "openid email profile",
+            "state": state,
+            "prompt": "select_account",
+        }
+        return RedirectResponse(
+            "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params),
+            status_code=303,
+        )
+    if provider == "facebook":
+        app_id = os.environ.get("FACEBOOK_APP_ID", "").strip()
+        app_secret = os.environ.get("FACEBOOK_APP_SECRET", "").strip()
+        if not app_id or not app_secret:
+            return render(request, "auth.html", status=503, mode=mode,
+                          role=role, categories=CATEGORIES,
+                          error="Facebook login is not configured.",
+                          values={"social_role": role})
+        params = {
+            "client_id": app_id,
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "scope": "email public_profile",
+            "state": state,
+        }
+        return RedirectResponse(
+            "https://www.facebook.com/v21.0/dialog/oauth?" + urlencode(params),
+            status_code=303,
+        )
+    if provider == "x":
+        client_id = os.environ.get("X_CLIENT_ID", "").strip()
+        client_secret = os.environ.get("X_CLIENT_SECRET", "").strip()
+        if not client_id or not client_secret:
+            return render(request, "auth.html", status=503, mode=mode,
+                          role=role, categories=CATEGORIES,
+                          error="X login is not configured.",
+                          values={"social_role": role})
+        params = {
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "scope": "users.read tweet.read",
+            "state": state,
+            "code_challenge": state,
+            "code_challenge_method": "plain",
+        }
+        return RedirectResponse(
+            "https://twitter.com/i/oauth2/authorize?" + urlencode(params),
+            status_code=303,
+        )
+    apple_client_id = os.environ.get("APPLE_CLIENT_ID", "").strip()
+    apple_team_id = os.environ.get("APPLE_TEAM_ID", "").strip()
+    apple_key_id = os.environ.get("APPLE_KEY_ID", "").strip()
+    apple_private_key = os.environ.get("APPLE_PRIVATE_KEY", "").strip()
+    if not all((apple_client_id, apple_team_id, apple_key_id, apple_private_key)):
+        return render(request, "auth.html", status=503, mode=mode,
+                      role=role, categories=CATEGORIES,
+                      error="Apple login is not configured.",
+                      values={"social_role": role})
+    params = {
+        "client_id": apple_client_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "response_mode": "form_post",
+        "scope": "name email",
+        "state": state,
+    }
+    return RedirectResponse(
+        "https://appleid.apple.com/auth/authorize?" + urlencode(params),
+        status_code=303,
+    )
+
+
+@router.api_route("/auth/social/{provider}/callback", methods=["GET", "POST"],
+                  name="social_auth_callback")
+async def social_auth_callback(request: Request, provider: str,
+                               code: str = "", state: str = "",
+                               error: str = "") -> Response:
+    provider = provider.lower()
+    form_error = ""
+    form_user = ""
+    if request.method == "POST":
+        form = await request.form()
+        code = str(form.get("code", "") or code)
+        state = str(form.get("state", "") or state)
+        form_error = str(form.get("error", "") or error)
+        form_user = str(form.get("user", "") or "")
+    pending = social.consume_state(state)
+    if not pending:
+        return render(request, "auth.html", status=400, mode="login",
+                      role="creator", categories=CATEGORIES,
+                      error="This social login link expired or is invalid.",
+                      values={})
+    if form_error or error:
+        return render(request, "auth.html", status=400, mode="login",
+                      role=pending["owner_type"],
+                      categories=CATEGORIES,
+                      error="Social login was cancelled or denied.",
+                      values={})
+    role = pending["owner_type"] if pending["owner_type"] in ("creator", "brand") else "creator"
+
+    import httpx
+    redirect_uri = str(request.url_for("social_auth_callback", provider=provider))
+    subject = ""
+    name = ""
+    email = ""
+    picture = ""
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            if provider == "google":
+                client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+                client_secret = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+                if not client_id or not client_secret:
+                    raise RuntimeError("Google login is not configured.")
+                token_response = await client.post(
+                    "https://oauth2.googleapis.com/token",
+                    data={
+                        "code": code,
+                        "client_id": client_id,
+                        "client_secret": client_secret,
+                        "redirect_uri": redirect_uri,
+                        "grant_type": "authorization_code",
+                    },
+                )
+                token_response.raise_for_status()
+                access_token = token_response.json().get("access_token", "")
+                user_response = await client.get(
+                    "https://www.googleapis.com/oauth2/v3/userinfo",
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+                user_response.raise_for_status()
+                data = user_response.json()
+                subject = str(data.get("sub") or "")
+                name = str(data.get("name") or "")
+                email = str(data.get("email") or "")
+                picture = str(data.get("picture") or "")
+            elif provider == "facebook":
+                app_id = os.environ.get("FACEBOOK_APP_ID", "").strip()
+                app_secret = os.environ.get("FACEBOOK_APP_SECRET", "").strip()
+                if not app_id or not app_secret:
+                    raise RuntimeError("Facebook login is not configured.")
+                token_response = await client.get(
+                    "https://graph.facebook.com/v21.0/oauth/access_token",
+                    params={
+                        "client_id": app_id,
+                        "client_secret": app_secret,
+                        "redirect_uri": redirect_uri,
+                        "code": code,
+                    },
+                )
+                token_response.raise_for_status()
+                access_token = token_response.json().get("access_token", "")
+                user_response = await client.get(
+                    "https://graph.facebook.com/v21.0/me",
+                    params={
+                        "fields": "id,name,email,picture",
+                        "access_token": access_token,
+                    },
+                )
+                user_response.raise_for_status()
+                data = user_response.json()
+                subject = str(data.get("id") or "")
+                name = str(data.get("name") or "")
+                email = str(data.get("email") or "")
+                picture = str(((data.get("picture") or {}).get("data") or {}).get("url") or "")
+            elif provider == "x":
+                client_id = os.environ.get("X_CLIENT_ID", "").strip()
+                client_secret = os.environ.get("X_CLIENT_SECRET", "").strip()
+                if not client_id or not client_secret:
+                    raise RuntimeError("X login is not configured.")
+                token_response = await client.post(
+                    "https://api.x.com/2/oauth2/token",
+                    data={
+                        "code": code,
+                        "grant_type": "authorization_code",
+                        "client_id": client_id,
+                        "redirect_uri": redirect_uri,
+                        "code_verifier": state,
+                    },
+                    auth=(client_id, client_secret),
+                )
+                token_response.raise_for_status()
+                access_token = token_response.json().get("access_token", "")
+                user_response = await client.get(
+                    "https://api.x.com/2/users/me",
+                    params={"user.fields": "id,name,username,profile_image_url"},
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+                user_response.raise_for_status()
+                data = user_response.json().get("data") or {}
+                subject = str(data.get("id") or "")
+                name = str(data.get("name") or data.get("username") or "")
+                picture = str(data.get("profile_image_url") or "")
+            elif provider == "apple":
+                import json
+                import time
+
+                import jwt
+
+                apple_client_id = os.environ.get("APPLE_CLIENT_ID", "").strip()
+                apple_team_id = os.environ.get("APPLE_TEAM_ID", "").strip()
+                apple_key_id = os.environ.get("APPLE_KEY_ID", "").strip()
+                apple_private_key = os.environ.get("APPLE_PRIVATE_KEY", "").strip().replace("\\n", "\n")
+                if not all((apple_client_id, apple_team_id, apple_key_id, apple_private_key)):
+                    raise RuntimeError("Apple login is not configured.")
+                now = int(time.time())
+                client_secret = jwt.encode(
+                    {"iss": apple_team_id, "iat": now, "exp": now + 600,
+                     "aud": "https://appleid.apple.com", "sub": apple_client_id},
+                    apple_private_key,
+                    algorithm="ES256",
+                    headers={"kid": apple_key_id},
+                )
+                token_response = await client.post(
+                    "https://appleid.apple.com/auth/token",
+                    data={
+                        "client_id": apple_client_id,
+                        "client_secret": client_secret,
+                        "code": code,
+                        "grant_type": "authorization_code",
+                        "redirect_uri": redirect_uri,
+                    },
+                )
+                token_response.raise_for_status()
+                id_token = token_response.json().get("id_token", "")
+                if not id_token:
+                    raise RuntimeError("Apple did not return an identity token.")
+                jwks_response = await client.get("https://appleid.apple.com/auth/keys")
+                jwks_response.raise_for_status()
+                jwk_client = jwt.PyJWKClient("https://appleid.apple.com/auth/keys")
+                signing_key = jwk_client.get_signing_key_from_jwt(id_token)
+                data = jwt.decode(
+                    id_token,
+                    signing_key.key,
+                    algorithms=["RS256"],
+                    audience=apple_client_id,
+                    issuer="https://appleid.apple.com",
+                )
+                subject = str(data.get("sub") or "")
+                email = str(data.get("email") or "")
+                if form_user:
+                    try:
+                        apple_user = json.loads(form_user)
+                        full_name = apple_user.get("name") or {}
+                        name = " ".join(part for part in (
+                            full_name.get("firstName", ""),
+                            full_name.get("middleName", ""),
+                            full_name.get("lastName", ""),
+                        ) if part).strip()
+                    except json.JSONDecodeError:
+                        name = ""
+    except (httpx.HTTPError, KeyError, ValueError, RuntimeError):
+        return render(request, "auth.html", status=502, mode="login",
+                      role=role, categories=CATEGORIES,
+                      error="Social login could not be completed.",
+                      values={})
+
+    if not subject:
+        return render(request, "auth.html", status=502, mode="login",
+                      role=role, categories=CATEGORIES,
+                      error="The provider did not return a stable account identifier.",
+                      values={})
+    user = accounts.provider_identity(provider, subject)
+    if user is None and email:
+        existing = accounts.by_email(email)
+        if existing is not None:
+            return render(request, "auth.html", status=409, mode="login",
+                          role=role, categories=CATEGORIES,
+                          error="This email is already registered. Sign in with your existing account before linking another provider.",
+                          values={})
+    if user is None:
+        user = accounts.create_user(
+            email,
+            "",
+            role,
+            name or email or f"{provider.capitalize()} user",
+            provider=provider,
+            provider_subject=subject,
+            profile_picture_url=picture,
+            verification_status="PENDING",
+            account_status="ACTIVE",
+        )
+        if role == "creator":
+            market.upsert_creator(
+                user["id"],
+                ig_username="",
+                display_name=name or email or f"{provider.capitalize()} creator",
+                category="",
+                profile_picture_url=picture,
+            )
+        else:
+            market.upsert_brand(
+                user["id"],
+                brand_name=name or email or f"{provider.capitalize()} brand",
+                contact_name=name,
+                logo_url=picture,
+            )
+        market.audit(user["id"], "social_signup", "user", user["id"],
+                     {"provider": provider})
+    else:
+        if user["role"] != role:
+            return render(request, "auth.html", status=403, mode="login",
+                          role=role, categories=CATEGORIES,
+                          error="This account is linked to a different workspace.",
+                          values={})
+        market.audit(user["id"], "social_login", "user", user["id"],
+                     {"provider": provider})
+    if str(user["account_status"] or "ACTIVE") == "SUSPENDED":
+        return render(request, "auth.html", status=403, mode="login",
+                      role=role, categories=CATEGORIES,
+                      error="This account has been suspended.",
+                      values={})
+    accounts.link_provider(user["id"], provider, subject, email, picture)
+    user = accounts.user(user["id"])
+    return _login(request, user, provider)
 
 
 @router.post("/logout")
 async def logout(request: Request) -> Response:
+    form = await request.form()
+    if not _check_csrf(request, form):
+        return JSONResponse({"status": "invalid csrf"}, status_code=403)
     accounts.delete_session(request.cookies.get(SESSION_COOKIE))
     response = go("/")
     response.delete_cookie(SESSION_COOKIE)
@@ -391,6 +804,34 @@ async def collaborations_page(request: Request) -> Response:
     else:
         rows = market.collaborations_for_brand(owner_id)
     return render(request, "collaborations.html", collaborations=rows, user=user)
+
+
+@router.get("/app/brands", response_class=HTMLResponse)
+async def brand_discovery_page(request: Request) -> Response:
+    user = current_user(request)
+    if user is None or user["role"] != "creator":
+        return go("/login")
+    q = request.query_params
+    brands = market.search_brands(
+        category=q.get("category", ""),
+        location=q.get("location", ""),
+        q=q.get("q", ""),
+        sort=q.get("sort", "recent"),
+    )
+    return render(request, "brands.html", brands=brands,
+                  categories=market.brand_categories(), filters=dict(q))
+
+
+@router.get("/app/brands/{brand_id}", response_class=HTMLResponse)
+async def brand_discovery_detail(request: Request, brand_id: int) -> Response:
+    user = current_user(request)
+    if user is None or user["role"] != "creator":
+        return go("/login")
+    brand = market.brand(brand_id)
+    if brand is None:
+        raise HTTPException(status_code=404, detail="Brand not found")
+    return render(request, "brand_detail.html", brand=brand,
+                  campaigns=market.campaigns_for_brand(brand_id))
 
 
 @router.get("/app/creator/profile", response_class=HTMLResponse)
@@ -530,6 +971,10 @@ async def campaign_create(request: Request) -> Response:
     brand = market.brand_by_user(user["id"])
     if brand is None:
         return go("/app/brand/profile")
+    limit = billing.entitlement("brand", brand["id"])["limits"].get("campaigns", 0)
+    if len(market.campaigns_for_brand(brand["id"])) >= int(limit):
+        return render(request, "campaign_form.html", status=403, categories=CATEGORIES,
+                      error="Campaign limit reached for your current plan.")
     form = await request.form()
     if not _check_csrf(request, form):
         return render(request, "campaign_form.html", status=400, categories=CATEGORIES,
@@ -653,11 +1098,15 @@ async def deliverable_approve(request: Request, deliverable_id: int) -> Response
     user = current_user(request)
     if user is None or user["role"] != "brand":
         return go("/login")
+    deliverable = market.deliverable(deliverable_id)
+    brand = market.brand_by_user(user["id"])
+    if deliverable is None or brand is None or int(deliverable["brand_id"]) != int(brand["id"]):
+        return go("/app/")
     form = await request.form()
     if _check_csrf(request, form):
         market.approve_deliverable(deliverable_id)
         market.audit(user["id"], "deliverable_approved", "deliverable", deliverable_id)
-    return go(str(form.get("next") or "/app/"))
+    return go(f"/app/collaborations/{deliverable['collaboration_id']}")
 
 
 @router.post("/app/collaborations/{collab_id}/payment")
@@ -689,6 +1138,10 @@ async def attribution_set(request: Request, collab_id: int) -> Response:
     user = current_user(request)
     if user is None or user["role"] != "brand":
         return go("/login")
+    collab = market.collaboration(collab_id)
+    brand = market.brand_by_user(user["id"])
+    if collab is None or brand is None or int(collab["brand_id"]) != int(brand["id"]):
+        return go("/app/")
     form = await request.form()
     if _check_csrf(request, form):
         try:
@@ -765,6 +1218,9 @@ async def analytics_csv(request: Request) -> Response:
     brand = market.brand_by_user(user["id"])
     if brand is None:
         return go("/app/brand/profile")
+    month = time.strftime("%Y-%m")
+    if not billing.consume_period("brand", brand["id"], "exports", month):
+        return JSONResponse({"status": "export limit reached"}, status_code=403)
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(["captured_at", "followers", "source_label"])
@@ -782,6 +1238,170 @@ async def admin_page(request: Request) -> Response:
         return go("/login")
     return render(request, "admin.html", users=accounts.list_users(), roles=accounts.count_users(),
                   counts=market.counts(), audit=market.audit_log())
+
+
+def _date_epoch(value: str) -> int:
+    value = value.strip()
+    if not value:
+        return 0
+    try:
+        return int(datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC).timestamp())
+    except ValueError:
+        return 0
+
+
+@router.get("/admin/users", response_class=HTMLResponse)
+async def admin_users_page(request: Request) -> Response:
+    admin = current_user(request)
+    if admin is None or admin["role"] != "admin":
+        return go("/login")
+    q = request.query_params
+    date_from = _date_epoch(q.get("date_from", ""))
+    date_to = _date_epoch(q.get("date_to", ""))
+    if date_to:
+        date_to += 86400 - 1
+    role = q.get("role", "")
+    provider = q.get("provider", "")
+    verification = q.get("verification_status", "")
+    account_status = q.get("account_status", "")
+    search = q.get("q", "")
+    sort = q.get("sort", "created_at_desc")
+    try:
+        page_number = max(1, int(q.get("page", "1") or "1"))
+    except ValueError:
+        page_number = 1
+    limit = 50
+    offset = (page_number - 1) * limit
+    users = accounts.admin_users(
+        role=role, provider=provider, verification_status=verification,
+        account_status=account_status, q=search,
+        date_from=str(date_from) if date_from else "",
+        date_to=str(date_to) if date_to else "",
+        sort=sort, limit=limit, offset=offset,
+    )
+    total = accounts.admin_count_filtered(
+        role=role, provider=provider, verification_status=verification,
+        account_status=account_status, q=search,
+    )
+    creators = market.admin_creators()
+    brands = market.admin_brands()
+    for record in creators:
+        account = accounts.user(record["user_id"])
+        if account:
+            record.update(
+                email=account["email"], name=account["name"], provider=account["provider"],
+                account_status=account["account_status"],
+                verification_status=account["verification_status"],
+                registered_at=account["created_at"],
+            )
+    for record in brands:
+        account = accounts.user(record["user_id"])
+        if account:
+            record.update(
+                email=account["email"], name=account["name"], provider=account["provider"],
+                account_status=account["account_status"],
+                verification_status=account["verification_status"],
+                registered_at=account["created_at"],
+            )
+    return render(
+        request, "admin_users.html",
+        users=users, creators=creators, brands=brands,
+        total=total, page=page_number, pages=max(1, (total + limit - 1) // limit),
+        filters=dict(q),
+    )
+
+
+@router.get("/admin/users/{user_id}", response_class=HTMLResponse)
+async def admin_user_detail(request: Request, user_id: int) -> Response:
+    admin = current_user(request)
+    if admin is None or admin["role"] != "admin":
+        return go("/login")
+    record_row = accounts.user(user_id)
+    if record_row is None:
+        return go("/admin/users")
+    record = dict(record_row)
+    creator = market.creator_by_user(user_id) if record["role"] == "creator" else None
+    brand = market.brand_by_user(user_id) if record["role"] == "brand" else None
+    if creator:
+        fields = (creator.get("display_name"), creator.get("ig_username"),
+                  creator.get("category"), creator.get("location"),
+                  record.get("email"), record.get("country"))
+        creator["profile_completion"] = sum(bool(value) for value in fields) * 100 // len(fields)
+    if brand:
+        fields = (brand.get("brand_name"), brand.get("website"),
+                  brand.get("category"), record.get("email"),
+                  record.get("phone"), record.get("country"))
+        brand["profile_completion"] = sum(bool(value) for value in fields) * 100 // len(fields)
+    return render(
+        request, "admin_user_detail.html",
+        record=record, creator=creator, brand=brand,
+        history=accounts.login_history(user_id),
+        notes=accounts.moderation_notes_for(user_id),
+    )
+
+
+@router.post("/admin/users/{user_id}/action")
+async def admin_user_action(request: Request, user_id: int) -> Response:
+    admin = current_user(request)
+    if admin is None or admin["role"] != "admin":
+        return go("/login")
+    form = await request.form()
+    if not _check_csrf(request, form):
+        return go(f"/admin/users/{user_id}")
+    action = str(form.get("action", "")).upper()
+    try:
+        if action in ("SUSPEND", "REACTIVATE", "REJECT"):
+            status = "SUSPENDED" if action == "SUSPEND" else \
+                "ACTIVE" if action == "REACTIVATE" else "REJECTED"
+            accounts.set_account_status(user_id, status)
+        elif action in ("VERIFY", "REJECT_VERIFICATION", "PENDING"):
+            status = "VERIFIED" if action == "VERIFY" else \
+                "REJECTED" if action == "REJECT_VERIFICATION" else "PENDING"
+            accounts.set_verification_status(user_id, status)
+        note = str(form.get("note", "")).strip()
+        if note:
+            accounts.add_moderation_note(user_id, admin["id"], note)
+        market.audit(
+            admin["id"], f"admin_{action.lower()}",
+            "user", user_id,
+            {"moderation_note": bool(note)},
+        )
+    except ValueError:
+        pass
+    return go(f"/admin/users/{user_id}")
+
+
+@router.get("/admin/users.csv")
+async def admin_users_csv(request: Request) -> Response:
+    admin = current_user(request)
+    if admin is None or admin["role"] != "admin":
+        return go("/login")
+    q = request.query_params
+    rows = accounts.admin_users(
+        role=q.get("role", ""),
+        provider=q.get("provider", ""),
+        verification_status=q.get("verification_status", ""),
+        account_status=q.get("account_status", ""),
+        q=q.get("q", ""),
+        limit=10000,
+    )
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow([
+        "user_id", "name", "email", "role", "provider", "provider_subject",
+        "account_status", "verification_status", "registered_at", "last_login_at",
+    ])
+    for row in rows:
+        writer.writerow([
+            row["id"], row["name"], row["email"], row["role"], row["provider"] or "",
+            row["provider_subject"] or "", row["account_status"] or "",
+            row["verification_status"] or "", row["created_at"], row["last_login_at"] or "",
+        ])
+    return Response(
+        out.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="instastorygo-users.csv"'},
+    )
 
 
 W, H, PAD = 760, 300, 44
@@ -839,32 +1459,37 @@ def _profile_ready(user: Any) -> bool:
     return bool(owner_id)
 
 
+def enqueue_account_sync(account_id: int, source: str = "manual") -> bool:
+    """Persist a tenant-owned sync request and wake the background worker."""
+    bucket = int(time.time() // 15)
+    queued = jobs.enqueue(
+        "sync_account", f"{source}-sync:{int(account_id)}:{bucket}",
+        {"account_id": int(account_id)},
+    )
+    if queued:
+        social.mark_queued(int(account_id))
+        if scheduler is not None:
+            scheduler.wake()
+    return queued
+
+
 def sync_one(account: dict[str, Any], client: Any = None) -> dict[str, Any]:
     """Sync one connected account, refreshing an expired token when possible."""
     import httpx
-    web = _web()
     log_id = social.start_sync(account["id"])
     metric_count = 0
     media_count = 0
     with (httpx.Client(timeout=30) if client is None else _nullcontext(client)) as active_client:
         token = social.token(account["id"])
-        if token is None and web.settings.meta_app_secret:
-            stale = social.token(account["id"], allow_expired=True)
-            if stale:
-                try:
-                    body = refresh_token(active_client, stale)
-                    token = body["access_token"]
-                    social.replace_token(account["id"], token,
-                                         int(time.time()) + int(body.get("expires_in", 0) or 0)
-                                         or None)
-                except InstagramError:
-                    token = None
+        # Unified Login returns a Business Integration System User token.
+        # Do not send it through the legacy Instagram Login refresh endpoint;
+        # when Meta marks it expired, require a fresh Unified Login grant.
         if token is None:
             social.mark_sync(account["id"], "FAILED", "token expired or revoked")
             social.finish_sync(log_id, "FAILED", "token expired or revoked")
             raise InstagramError("token expired or revoked")
         try:
-            result = sync_account(active_client, token, evidence, account["owner_type"], account["owner_id"])
+            result = sync_account(active_client, token, evidence, account["owner_type"], account["owner_id"], str(account["ig_user_id"]))
         except InstagramError as exc:
             social.mark_sync(account["id"], "FAILED", exc.reconnect_hint)
             social.finish_sync(log_id, "FAILED", exc.reconnect_hint)
@@ -1386,64 +2011,71 @@ async def razorpay_webhook(request: Request) -> Response:
     event_id = request.headers.get("X-Razorpay-Event-Id") or hashlib.sha256(body).hexdigest()
     if not billing.claim_event(event_id):
         return JSONResponse({"status": "duplicate"})
-    name = event.get("event", "")
-    payload = event.get("payload") or {}
-    subscription = payload.get("subscription", {}).get("entity", {})
-    subscription_id = str(subscription.get("id", ""))
-    if subscription_id and name.startswith("subscription."):
-        local = billing.mandate_by_subscription(subscription_id)
-        if local is None:
-            return JSONResponse({"status": "unknown subscription"})
-        owner_type, owner_id = local["owner_type"], int(local["owner_id"])
-        current_end = subscription.get("current_end")
-        current_end = int(current_end) if isinstance(current_end, (int, float)) else None
+    try:
+        name = event.get("event", "")
+        payload = event.get("payload") or {}
+        subscription = payload.get("subscription", {}).get("entity", {})
+        subscription_id = str(subscription.get("id", ""))
+        if subscription_id and name.startswith("subscription."):
+            local = billing.mandate_by_subscription(subscription_id)
+            if local is None:
+                billing.complete_event(event_id)
+                return JSONResponse({"status": "unknown subscription"})
+            owner_type, owner_id = local["owner_type"], int(local["owner_id"])
+            current_end = subscription.get("current_end")
+            current_end = int(current_end) if isinstance(current_end, (int, float)) else None
+            payment = payload.get("payment", {}).get("entity", {})
+            if name == "subscription.activated":
+                billing.update_mandate(subscription_id, event=name, status="ACTIVE",
+                                       paid_count=subscription.get("paid_count"),
+                                       current_start=subscription.get("current_start"),
+                                       current_end=current_end,
+                                       charge_at=subscription.get("charge_at"))
+                billing.activate_until(owner_type, owner_id, local["plan"], current_end)
+                notifications.add(owner_type, owner_id, "subscription", "Subscription active",
+                                  f"Your {local['plan']} plan is active and renews automatically.",
+                                  "/app/subscription", f"mandate-active:{subscription_id}")
+            elif name == "subscription.charged":
+                billing.update_mandate(subscription_id, event=name, status="ACTIVE",
+                                       paid_count=subscription.get("paid_count"),
+                                       current_start=subscription.get("current_start"),
+                                       current_end=current_end,
+                                       charge_at=subscription.get("charge_at"),
+                                       last_payment_id=payment.get("id"))
+                billing.activate_until(owner_type, owner_id, local["plan"], current_end)
+                notifications.add(owner_type, owner_id, "payment", "Renewal charged",
+                                  f"Razorpay charged the {local['plan']} plan. Access continues.",
+                                  "/app/subscription",
+                                  f"mandate-charge:{payment.get('id') or subscription_id}")
+            elif name in ("subscription.cancelled", "subscription.halted"):
+                billing.update_mandate(subscription_id, event=name,
+                                       status="CANCELLED" if name.endswith("cancelled") else "HALTED",
+                                       current_end=current_end, charge_at=subscription.get("charge_at"))
+                billing.revoke(owner_type, owner_id)
+                notifications.add(owner_type, owner_id, "subscription", "Subscription ended",
+                                  "The mandate ended, so the paid plan was removed.",
+                                  "/app/subscription", f"mandate-ended:{subscription_id}:{name}")
+            elif name == "subscription.paused":
+                billing.update_mandate(subscription_id, event=name, status="PAUSED",
+                                       current_end=current_end)
+            elif name == "subscription.completed":
+                billing.update_mandate(subscription_id, event=name, status="COMPLETED",
+                                       current_end=current_end)
+                billing.revoke(owner_type, owner_id)
+            billing.complete_event(event_id)
+            return JSONResponse({"status": "ok"})
         payment = payload.get("payment", {}).get("entity", {})
-        if name == "subscription.activated":
-            billing.update_mandate(subscription_id, event=name, status="ACTIVE",
-                                   paid_count=subscription.get("paid_count"),
-                                   current_start=subscription.get("current_start"),
-                                   current_end=current_end,
-                                   charge_at=subscription.get("charge_at"))
-            billing.activate_until(owner_type, owner_id, local["plan"], current_end)
-            notifications.add(owner_type, owner_id, "subscription", "Subscription active",
-                              f"Your {local['plan']} plan is active and renews automatically.",
-                              "/app/subscription", f"mandate-active:{subscription_id}")
-        elif name == "subscription.charged":
-            billing.update_mandate(subscription_id, event=name, status="ACTIVE",
-                                   paid_count=subscription.get("paid_count"),
-                                   current_start=subscription.get("current_start"),
-                                   current_end=current_end,
-                                   charge_at=subscription.get("charge_at"),
-                                   last_payment_id=payment.get("id"))
-            billing.activate_until(owner_type, owner_id, local["plan"], current_end)
-            notifications.add(owner_type, owner_id, "payment", "Renewal charged",
-                              f"Razorpay charged the {local['plan']} plan. Access continues.",
-                              "/app/subscription",
-                              f"mandate-charge:{payment.get('id') or subscription_id}")
-        elif name in ("subscription.cancelled", "subscription.halted"):
-            billing.update_mandate(subscription_id, event=name,
-                                   status="CANCELLED" if name.endswith("cancelled") else "HALTED",
-                                   current_end=current_end, charge_at=subscription.get("charge_at"))
-            billing.revoke(owner_type, owner_id)
-            notifications.add(owner_type, owner_id, "subscription", "Subscription ended",
-                              "The mandate ended, so the paid plan was removed.",
-                              "/app/subscription", f"mandate-ended:{subscription_id}:{name}")
-        elif name == "subscription.paused":
-            billing.update_mandate(subscription_id, event=name, status="PAUSED",
-                                   current_end=current_end)
-        elif name == "subscription.completed":
-            billing.update_mandate(subscription_id, event=name, status="COMPLETED",
-                                   current_end=current_end)
-            billing.revoke(owner_type, owner_id)
+        order_id = payment.get("order_id", "")
+        if order_id and name == "payment.captured":
+            billing.mark_paid(order_id, payment.get("id", ""))
+            notify_payment(order_id)
+        elif order_id and name == "payment.failed":
+            billing.mark_failed(order_id, payment.get("error_description", "failed"))
+        billing.complete_event(event_id)
         return JSONResponse({"status": "ok"})
-    payment = payload.get("payment", {}).get("entity", {})
-    order_id = payment.get("order_id", "")
-    if order_id and name == "payment.captured":
-        billing.mark_paid(order_id, payment.get("id", ""))
-        notify_payment(order_id)
-    elif order_id and name == "payment.failed":
-        billing.mark_failed(order_id, payment.get("error_description", "failed"))
-    return JSONResponse({"status": "ok"})
+    except Exception as exc:  # noqa: BLE001 - webhook boundary must durably record any failure
+        billing.fail_event(event_id, f"{type(exc).__name__}: webhook processing failed")
+        return JSONResponse({"status": "processing failed"}, status_code=500)
 
 
 @router.get("/app/instagram", response_class=HTMLResponse)
@@ -1460,9 +2092,11 @@ async def instagram_page(request: Request) -> Response:
     sync_history = social.sync_history(account["id"]) if account else []
     media = evidence.media(kind, owner_id, 25) if owner_id else []
     return render(request, "instagram.html", account=account,
-                  configured=bool(web.settings.meta_app_id and web.settings.meta_app_secret),
+                  configured=bool(web.settings.meta_app_id and web.settings.meta_app_secret and web.settings.meta_login_config_id),
                   coverage=evidence.coverage(kind, owner_id) if owner_id else {},
                   media=media, token_status=token_status, sync_history=sync_history,
+                  profile_metrics={name: (evidence.latest(kind, owner_id, name) or {}).get("value")
+                                   for name in ("followers", "following", "media_count")},
                   profile_ready=bool(owner_id), error="")
 
 
@@ -1474,12 +2108,16 @@ async def instagram_connect(request: Request) -> Response:
     kind, owner_id = _owner(user)
     if not owner_id:
         return go("/app/instagram")
+    existing = social.account(kind, owner_id)
+    limit = billing.entitlement(kind, owner_id)["limits"].get("instagram_accounts", 0)
+    if existing is not None and int(limit) <= 1:
+        return go("/app/instagram")
     web = _web()
-    if not (web.settings.meta_app_id and web.settings.meta_app_secret):
+    if not (web.settings.meta_app_id and web.settings.meta_app_secret and web.settings.meta_login_config_id):
         return render(request, "instagram.html", account=None, configured=False,
                       coverage={}, profile_ready=True,
                       error="Instagram is not configured on this deployment. "
-                            "META_APP_ID and META_APP_SECRET are missing.")
+                            "META_APP_ID, META_APP_SECRET or META_LOGIN_CONFIG_ID is missing.")
     if key_is_default():
         return render(request, "instagram.html", account=None, configured=False,
                       coverage={}, profile_ready=True,
@@ -1491,7 +2129,7 @@ async def instagram_connect(request: Request) -> Response:
         return render(request, "instagram.html", account=None, configured=True,
                       coverage={}, profile_ready=True,
                       error="META_REDIRECT_URI must be an approved HTTPS URL or local HTTP URL.")
-    return RedirectResponse(authorize_url(web.settings.meta_app_id, redirect_uri, state),
+    return RedirectResponse(authorize_url(web.settings.meta_app_id, redirect_uri, state, web.settings.meta_login_config_id),
                             status_code=303)
 
 
@@ -1515,31 +2153,51 @@ async def instagram_callback(request: Request, code: str = "", state: str = "",
         return render(request, "instagram.html", account=None, configured=True, coverage={},
                       profile_ready=True,
                       error="This connection link belongs to a different account.", status=403)
+    limit = billing.entitlement(kind, int(owner_id))["limits"].get("instagram_accounts", 0)
+    if social.connected_count(kind, int(owner_id)) >= int(limit):
+        return render(request, "instagram.html", account=None, configured=True, coverage={},
+                      profile_ready=True,
+                      error="Instagram account limit reached for your current plan.", status=403)
     web = _web()
     redirect_uri = web.settings.meta_redirect_uri or str(request.url_for("instagram_callback"))
     import httpx
+    phase = "token_exchange"
     try:
         with httpx.Client(timeout=30) as client:
             token_body = exchange_code(client, web.settings.meta_app_id,
                                        web.settings.meta_app_secret,
                                        redirect_uri, code)
-            short = token_body["access_token"]
-            try:
-                long_body = long_lived_token(client, web.settings.meta_app_secret, short)
-                token, expires_in = long_body["access_token"], long_body.get("expires_in")
-            except InstagramError:
-                token, expires_in = short, None
-            result = sync_account(client, token, evidence, pending["owner_type"],
-                                  pending["owner_id"])
-            profile = result.get("profile", {})
+            token = token_body["access_token"]
+            phase = "assigned_instagram_accounts"
+            assigned = assigned_instagram_accounts(client, token)
+            if not assigned:
+                raise InstagramError("No Instagram account was shared in the Meta login configuration")
+            if len(assigned) != 1:
+                raise InstagramError("More than one Instagram account was shared; configure exactly one account for this workspace connection")
+            selected = assigned[0]
+            instagram_id = str(selected.get("id") or "")
+            if not instagram_id:
+                raise InstagramError("Meta returned an assigned Instagram account without an ID")
             account = social.connect(
-                pending["owner_type"], pending["owner_id"],
-                str(profile.get("user_id") or token_body.get("user_id", "")),
-                str(profile.get("username", "")), str(profile.get("account_type", "PROFESSIONAL")),
-                token, "instagram_business_basic,instagram_business_manage_insights",
-                int(time.time()) + int(expires_in) if expires_in else None)
-            social.mark_sync(account["id"], "OK")
-    except (InstagramError, KeyError, httpx.HTTPError):
+                pending["owner_type"], pending["owner_id"], instagram_id,
+                str(selected.get("username") or ""), "PROFESSIONAL", token,
+                "instagram_basic,instagram_manage_insights", None)
+            # Profile, media and insights are fetched by the durable worker so a
+            # slow Meta API cannot hold the OAuth callback open.
+            enqueue_account_sync(account["id"], source="oauth")
+    except (InstagramError, KeyError, httpx.HTTPError) as exc:
+        payload = getattr(exc, "payload", None)
+        meta_error = payload.get("error", {}) if isinstance(payload, dict) else {}
+        log.warning(
+            "Instagram OAuth callback failed phase=%s type=%s status=%s code=%s subcode=%s meta_type=%s meta_message=%s",
+            phase,
+            type(exc).__name__,
+            getattr(exc, "status", None),
+            getattr(exc, "code", None),
+            meta_error.get("error_subcode") if isinstance(meta_error, dict) else None,
+            meta_error.get("type") if isinstance(meta_error, dict) else None,
+            str(meta_error.get("message", ""))[:300] if isinstance(meta_error, dict) else "",
+        )
         return render(request, "instagram.html", account=None, configured=True, coverage={},
                       profile_ready=True,
                       error="Connection failed. Verify the Meta configuration and account permissions.")
@@ -1557,21 +2215,9 @@ async def instagram_sync(request: Request) -> Response:
     account = social.account(kind, owner_id) if owner_id else None
     if account is None or not _check_csrf(request, form):
         return go("/app/instagram")
-    try:
-        result = sync_one(account)
-        market.audit(user["id"], "instagram_synced", "social_account", account["id"],
-                     {"metrics": result["metrics"]})
-    except InstagramError as exc:
-        hint = (
-            "Instagram rate limit reached; try again later."
-            if exc.rate_limited
-            else exc.reconnect_hint
-        )
-        return render(request, "instagram.html", account=social.account(kind, owner_id),
-                      configured=True, coverage=evidence.coverage(kind, owner_id),
-                      media=evidence.media(kind, owner_id, 25),
-                      sync_history=social.sync_history(account["id"]),
-                      profile_ready=True, error=f"Sync failed: {hint}")
+    queued = enqueue_account_sync(account["id"], source="manual")
+    if queued:
+        market.audit(user["id"], "instagram_sync_queued", "social_account", account["id"])
     return go("/app/instagram")
 
 
@@ -1618,10 +2264,10 @@ async def meta_deauthorize(request: Request) -> Response:
     if payload is None:
         return JSONResponse({"status": "invalid signed request"}, status_code=400)
     ig_user_id = str(payload.get("user_id") or "")
-    account = social.account_by_ig_user_id(ig_user_id) if ig_user_id else None
-    if account:
-        social.mark_status(account["id"], "REVOKED")
-        social.disconnect(account["owner_type"], account["owner_id"])
+    matches = social.accounts_by_ig_user_id(ig_user_id) if ig_user_id else []
+    for account in matches:
+        social.revoke_account(account["id"])
+        evidence.delete_owner(account["owner_type"], account["owner_id"])
     return JSONResponse({"status": "ok"})
 
 
@@ -1632,10 +2278,10 @@ async def meta_data_deletion(request: Request) -> Response:
     if payload is None:
         return JSONResponse({"status": "invalid signed request"}, status_code=400)
     ig_user_id = str(payload.get("user_id") or "")
-    account = social.account_by_ig_user_id(ig_user_id) if ig_user_id else None
-    if account:
+    matches = social.accounts_by_ig_user_id(ig_user_id) if ig_user_id else []
+    for account in matches:
         evidence.delete_owner(account["owner_type"], account["owner_id"])
-        social.disconnect(account["owner_type"], account["owner_id"])
+        social.delete_account(account["id"])
     confirmation = secrets.token_urlsafe(18)
     return JSONResponse({
         "url": f"/privacy/data-deletion/{confirmation}",

@@ -32,12 +32,14 @@ history, lookup audit errors, imported media metrics, and evidence provenance.
 Media files are not uploaded to local storage by the inspected application;
 media URLs and metadata are stored in `media_items`.
 
-`render.yaml` currently specifies `/tmp/data`, an optional `DATABASE_URL`, and
-no PostgreSQL resource or persistent disk. This is committed configuration
-evidence only, not proof of live Render configuration. On an ephemeral instance,
-SQLite business stores in that directory can be lost at restart, replacement,
-or deploy. Do not assume production data is present in any particular SQLite
-file or PostgreSQL database. The shared `connect()` layer now rejects missing
+`render.yaml` specifies `/tmp/data`, requires an operator-provided
+`DATABASE_URL`, and no longer presents PostgreSQL as optional. It does not
+provision a PostgreSQL resource or persistent disk. This is committed
+configuration evidence only, not proof of live Render configuration. On an
+ephemeral instance, SQLite business stores in that directory can be lost at
+restart, replacement, or deploy. Production data must use an approved managed
+PostgreSQL database. Do not assume production data is present in any particular
+SQLite file or PostgreSQL database. The shared `connect()` layer rejects missing
 production `DATABASE_URL` and non-PostgreSQL database URLs; SQLite remains
 available for isolated development and tests. The TTL cache intentionally
 remains a disposable local SQLite store.
