@@ -175,7 +175,11 @@ The following items remain implementation or operational gaps:
 
 ### Implemented in this source pass
 
-- Account recovery adds migration v2 with `email_verified` and hashed single-use
+- Account migrations are sequential and reconciled: v2 adds registration/provider/
+  moderation fields, while v3 adds `email_verified` and recovery tokens. The
+  migration runner recognizes the former PR #2 v2 checksum and safely rewrites
+  it to the reconciled v2 checksum after applying registration fields.
+- Account recovery adds migration v3 with `email_verified` and hashed single-use
   recovery tokens; the migration is included in `scripts/db_migrate.py`.
 - Daily backup scheduling is available only with explicit `ISG_BACKUP_CONFIRMATION=1`,
   `ISG_BACKUP_DIR`, and `ISG_BACKUP_AGE_RECIPIENT`; SQLite is backed store-by-store,

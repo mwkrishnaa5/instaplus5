@@ -157,7 +157,14 @@ def _migration_ledger_matches(rows: list[Any]) -> bool:
         for version, migration in migrations.items():
             signature = migration if isinstance(migration, str) else migration[0]
             checksum = hashlib.sha256(signature.encode("utf-8")).hexdigest()
-            if ledger[(component, version)] != checksum:
+            legacy_alias = (
+                component == "accounts"
+                and version == 2
+                and ledger[(component, version)] == hashlib.sha256(
+                    b"account_email_verification_and_recovery_v2"
+                ).hexdigest()
+            )
+            if ledger[(component, version)] != checksum and not legacy_alias:
                 return False
     return True
 
@@ -191,7 +198,14 @@ def _sqlite_store_ledger_matches(store: Any, component: str) -> bool:
                 " REFERENCES users(id) ON DELETE CASCADE", ""
             )
         checksum = hashlib.sha256(signature.encode("utf-8")).hexdigest()
-        if ledger[(component, version)] != checksum:
+        legacy_alias = (
+            component == "accounts"
+            and version == 2
+            and ledger[(component, version)] == hashlib.sha256(
+                b"account_email_verification_and_recovery_v2"
+            ).hexdigest()
+        )
+        if ledger[(component, version)] != checksum and not legacy_alias:
             return False
     return True
 
@@ -828,7 +842,7 @@ async def forgot_password_submit(request: Request) -> Response:
 @router.get("/reset-password", response_class=HTMLResponse)
 async def reset_password_page(request: Request) -> Response:
     return render(request, "auth.html", mode="reset", role="creator",
-                  categories=CATEGORIES, error="", 
+                  categories=CATEGORIES, error="",
                   values={"token": request.query_params.get("token", "")},
                   notice="")
 

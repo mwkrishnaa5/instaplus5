@@ -103,7 +103,16 @@ def _status(conn, catalog: dict) -> dict[str, object]:
             ),
             "checksum_mismatches": sorted(
                 version for version in applied.keys() & expected.keys()
-                if applied[version] != expected[version]
+                if (
+                    applied[version] != expected[version]
+                    and not (
+                        component == "accounts"
+                        and version == 2
+                        and applied[version] == hashlib.sha256(
+                            b"account_email_verification_and_recovery_v2"
+                        ).hexdigest()
+                    )
+                )
             ),
         }
     return {"ledger": "present", "components": components}
@@ -200,9 +209,23 @@ def main() -> int:
                 return 0
             applied = {}
             for component, migrations in catalog.items():
-                applied[component] = Migrations(
+                migration_runner = Migrations(
                     conn, component, allow_production=production
-                ).run(migrations)
+                )
+                if component == "accounts":
+                    import hashlib
+                    legacy = {
+                        2: {
+                            hashlib.sha256(
+                                b"account_email_verification_and_recovery_v2"
+                            ).hexdigest(),
+                        },
+                    }
+                    applied[component] = migration_runner.run(
+                        migrations, legacy_checksums=legacy
+                    )
+                else:
+                    applied[component] = migration_runner.run(migrations)
             print(json.dumps({"applied_versions": applied}, sort_keys=True))
             return 0
         finally:

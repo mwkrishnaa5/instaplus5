@@ -76,7 +76,9 @@ class EvidenceTests(unittest.TestCase):
         self.store.record("creator", 1, "followers", 100, "API_VERIFIED", now)
         self.store.record("creator", 2, "followers", 999, "API_VERIFIED", now)
         self.assertEqual(self.store.latest("creator", 1, "followers")["value"], 100)
-        self.assertNotIn("999", str(self.store.coverage("creator", 1)))
+        self.assertEqual(self.store.latest("creator", 2, "followers")["value"], 999)
+        coverage = self.store.coverage("creator", 1)
+        self.assertEqual(coverage["followers"]["samples"], 1)
 
 
 class InstagramTests(unittest.TestCase):

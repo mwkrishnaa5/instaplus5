@@ -151,6 +151,12 @@ class AccountStore:
             2: ("account_registration_fields_v2", _upgrade_account_registration_v2),
             3: ("account_email_verification_and_recovery_v3",
                 _upgrade_account_recovery_v3),
+        }, legacy_checksums={
+            2: {
+                hashlib.sha256(
+                    b"account_email_verification_and_recovery_v2"
+                ).hexdigest(),
+            },
         })
 
     def create_user(self, email: str, password: str, role: str, name: str,

@@ -2,6 +2,20 @@
 
 ## Unreleased — second audit: verification honesty and missing features
 
+### PR #1 and PR #2 integration
+- Integrated `fix/meta-unified-workspace-oauth` and `feature/complete-pending-features`
+  into a dedicated integration branch.
+- Reconciled account migrations as accounts v2 `account_registration_fields_v2`
+  and accounts v3 `account_email_verification_and_recovery_v3`.
+- Added safe reconciliation for databases that recorded the old PR #2 account v2
+  name, rewriting only the known legacy checksum and preserving existing users.
+- Fixed SMTP signup so it creates a pending-verification account and never
+  authenticates the browser until verification is completed.
+- Preserved PR #1 provider identity, moderation, account status, social login,
+  Meta OAuth and billing webhook lifecycle v3 work.
+- Verified 341 backend tests pass with 26 skipped, and 3 Playwright Chromium
+  smoke tests pass.
+
 ### Pending feature implementation
 - Account email verification and password reset: versioned account migration, hashed
   expiring single-use recovery tokens, CSRF-protected routes, and optional SMTP delivery.

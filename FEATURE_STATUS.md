@@ -128,7 +128,8 @@ mock and weaker than production: no managed database, failover, backup or restor
 
 | Command | Result |
 |---|---|
-| `python -m unittest discover -s tests` | 307 tests, OK (26 skipped: 20 PostgreSQL/live/optional infrastructure) |
+| `python -m unittest discover -s tests` | 341 tests, OK (26 skipped: PostgreSQL/live/optional infrastructure) |
+| `npm run test:e2e` | 3 Chromium smoke tests, OK |
 | `TEST_DATABASE_URL=... python -m unittest tests.test_postgres` | 12 tests, OK on PostgreSQL 17.12 |
 | `ISG_RUN_LIVE_TESTS=1 LLM_API_KEY=... python -m unittest tests.test_live_llm` | not run: no key |
 | `ISG_RUN_LIVE_TESTS=1 IG_*` live Meta tests | not run: no credentials |
