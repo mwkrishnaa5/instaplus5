@@ -49,6 +49,26 @@ services:
         value: "300"
       - key: CONTACT_EMAIL
         sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USERNAME
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      - key: SMTP_TLS
+        value: "true"
+      - key: ISG_BACKUP_CONFIRMATION
+        sync: false
+      - key: ISG_BACKUP_DIR
+        sync: false
+      - key: ISG_BACKUP_AGE_RECIPIENT
+        sync: false
+      - key: ISG_BACKUP_PG_SERVICE
+        sync: false
       - key: IG_UNIFIED_ACCESS_TOKEN
         sync: false
       - key: IG_UNIFIED_APP_ID

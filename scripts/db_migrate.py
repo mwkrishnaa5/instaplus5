@@ -12,6 +12,7 @@ from app.db import Migrations, _is_production_environment, connect, is_postgres
 
 def migration_catalog():
     from app.accounts import SCHEMA as accounts
+    from app.accounts import _upgrade_account_recovery
     from app.billing import SCHEMA as billing
     from app.billing import _upgrade_subscription_expiry
     from app.competitors import SCHEMA as competitors
@@ -31,7 +32,11 @@ def migration_catalog():
     from app.tokens import schema_for
 
     return {
-        "accounts": {1: accounts},
+        "accounts": {
+            1: accounts,
+            2: ("account_email_verification_and_recovery_v2",
+                _upgrade_account_recovery),
+        },
         "market": {1: market},
         "evidence": {
             1: evidence,

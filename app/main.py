@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import secrets
+import threading
 import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -58,6 +59,14 @@ logging.basicConfig(
 log = logging.getLogger("insta-stories-viewer")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+_metrics_lock = threading.Lock()
+_request_metrics: dict[str, Any] = {
+    "requests": 0,
+    "total_duration_ms": 0,
+    "status_counts": {},
+    "method_counts": {},
+}
 
 settings = get_settings()
 DATA_DIR = Path(settings.data_dir)
@@ -298,7 +307,30 @@ app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="stat
 
 @app.middleware("http")
 async def _response_headers(request: Request, call_next):
+    started = time.perf_counter()
+    request_id = secrets.token_hex(8)
     response = await call_next(request)
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    status = str(response.status_code)
+    method = request.method
+    with _metrics_lock:
+        _request_metrics["requests"] += 1
+        _request_metrics["total_duration_ms"] += duration_ms
+        status_counts = _request_metrics["status_counts"]
+        method_counts = _request_metrics["method_counts"]
+        status_counts[status] = int(status_counts.get(status, 0)) + 1
+        method_counts[method] = int(method_counts.get(method, 0)) + 1
+    log.info(
+        json.dumps({
+            "event": "http_request",
+            "request_id": request_id,
+            "method": method,
+            "path": request.url.path,
+            "status": response.status_code,
+            "duration_ms": duration_ms,
+        }, separators=(",", ":")),
+    )
+    response.headers.setdefault("X-Request-ID", request_id)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
@@ -603,6 +635,24 @@ async def readiness() -> JSONResponse:
     if not webapp.database_ready(store, token_store, unified_token_store):
         return JSONResponse({"ok": False, "database": "unavailable"}, status_code=503)
     return JSONResponse({"ok": True, "database": "available"})
+
+
+@app.get("/api/metrics")
+async def request_metrics(request: Request) -> JSONResponse:
+    user = webapp.current_user(request)
+    if user is None or user["role"] != "admin":
+        return JSONResponse({"error": "admin login required"}, status_code=401)
+    with _metrics_lock:
+        requests = int(_request_metrics["requests"])
+        duration = int(_request_metrics["total_duration_ms"])
+        status_counts = dict(_request_metrics["status_counts"])
+        method_counts = dict(_request_metrics["method_counts"])
+    return JSONResponse({
+        "requests": requests,
+        "average_duration_ms": (duration // requests) if requests else 0,
+        "status_counts": status_counts,
+        "method_counts": method_counts,
+    }, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/oauth/instagram/start")

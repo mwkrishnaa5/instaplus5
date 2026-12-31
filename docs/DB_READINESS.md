@@ -171,6 +171,17 @@ The following items remain implementation or operational gaps:
 - Production backup/PITR configuration, encryption-key custody, actual row counts,
   sequence state and cutover ownership are unknown and require manual approval.
 
+### Implemented in this source pass
+
+- Account recovery adds migration v2 with `email_verified` and hashed single-use
+  recovery tokens; the migration is included in `scripts/db_migrate.py`.
+- Daily backup scheduling is available only with explicit `ISG_BACKUP_CONFIRMATION=1`,
+  `ISG_BACKUP_DIR`, and `ISG_BACKUP_AGE_RECIPIENT`; SQLite is backed store-by-store,
+  while PostgreSQL uses the existing protected service-name backup path.
+- Restore remains an explicit review/drill operation and is never invoked automatically.
+- SMTP, backup and database settings are represented in `.env.example` and `render.yaml`;
+  deployment secrets remain unset and must be configured outside source control.
+
 ### Token key operations
 
 - Preserve the exact stable `META_TOKEN_ENCRYPTION_KEY` or

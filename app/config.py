@@ -84,6 +84,12 @@ class Settings:
     base_url: str
     data_dir: str
     contact_email: str
+    smtp_host: str
+    smtp_port: int
+    smtp_username: str
+    smtp_password: str
+    smtp_from: str
+    smtp_tls: bool
 
     @property
     def graph_configured(self) -> bool:
@@ -170,4 +176,10 @@ def get_settings() -> Settings:
         base_url=base_url,
         data_dir=os.getenv("DATA_DIR", "data"),
         contact_email=os.getenv("CONTACT_EMAIL", "").strip(),
+        smtp_host=os.getenv("SMTP_HOST", "").strip(),
+        smtp_port=_as_int(os.getenv("SMTP_PORT"), 587),
+        smtp_username=os.getenv("SMTP_USERNAME", "").strip(),
+        smtp_password=os.getenv("SMTP_PASSWORD", "").strip(),
+        smtp_from=os.getenv("SMTP_FROM", "").strip(),
+        smtp_tls=os.getenv("SMTP_TLS", "true").lower() in ("1", "true", "yes"),
     )

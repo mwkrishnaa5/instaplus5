@@ -9,8 +9,11 @@ import json
 import logging
 import os
 import secrets
+import smtplib
 import time
 from datetime import UTC, datetime
+from email.message import EmailMessage
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -21,6 +24,7 @@ from .accounts import AccountStore
 from .ai import LLM, Tools, ask
 from .billing import PLANS, SubscriptionStore
 from .competitors import CompetitorStore, fetch_public
+from .config import get_settings
 from .conversations import ConversationStore
 from .db import is_postgres
 from .evidence import EvidenceStore
@@ -57,6 +61,33 @@ _initialized = False
 SESSION_COOKIE = "isg_session"
 CSRF_COOKIE = "isg_csrf"
 CATEGORIES = ("Beauty", "Fashion", "Fitness", "Food", "Tech", "Travel", "Gaming", "Parenting", "Finance")
+
+
+def _smtp_configured() -> bool:
+    settings = get_settings()
+    return bool(settings.smtp_host and settings.smtp_from)
+
+
+def send_account_email(to_email: str, subject: str, body: str) -> bool:
+    settings = get_settings()
+    if not _smtp_configured():
+        return False
+    message = EmailMessage()
+    message["To"] = to_email
+    message["From"] = settings.smtp_from
+    message["Subject"] = subject
+    message.set_content(body)
+    try:
+        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as client:
+            if settings.smtp_tls:
+                client.starttls()
+            if settings.smtp_username:
+                client.login(settings.smtp_username, settings.smtp_password)
+            client.send_message(message)
+    except (OSError, smtplib.SMTPException):
+        log.warning("account email delivery failed")
+        return False
+    return True
 
 
 def init(data_dir: Any) -> None:
@@ -306,6 +337,17 @@ async def signup_submit(request: Request) -> Response:
         return render(request, "auth.html", status=400, mode="signup", role=role,
                       error=str(exc), values=values)
     market.audit(user["id"], "signup", "user", user["id"], {"role": user["role"]})
+    if _smtp_configured():
+        _, token = accounts.create_recovery_token(
+            str(user["email"]), "verify", ttl_seconds=24 * 3600
+        )
+        if token:
+            base_url = get_settings().base_url.rstrip("/")
+            send_account_email(
+                str(user["email"]),
+                "Verify your InstaStoryGo email",
+                f"Verify your account: {base_url}/verify-email?token={token}",
+            )
     return _login(request, user)
 
 
@@ -327,7 +369,82 @@ async def login_submit(request: Request) -> Response:
     if user is None:
         return render(request, "auth.html", status=401, mode="login", role="creator",
                       error="Email or password is incorrect.", values={"email": email})
+    if _smtp_configured() and not int(user["email_verified"]):
+        return render(request, "auth.html", status=403, mode="login", role="creator",
+                      error="Verify your email before logging in.", values={"email": email})
     return _login(request, user)
+
+
+@router.get("/forgot-password", response_class=HTMLResponse)
+async def forgot_password_page(request: Request) -> Response:
+    return render(request, "auth.html", mode="forgot", role="creator",
+                  error="", values={}, notice="")
+
+
+@router.post("/forgot-password")
+async def forgot_password_submit(request: Request) -> Response:
+    form = await request.form()
+    email = str(form.get("email", "")).strip()
+    if not _check_csrf(request, form):
+        return render(request, "auth.html", status=400, mode="forgot", role="creator",
+                      error="Your session expired. Please try again.",
+                      values={"email": email}, notice="")
+    _, token = accounts.create_recovery_token(email, "reset", ttl_seconds=3600)
+    if token and _smtp_configured():
+        base_url = get_settings().base_url.rstrip("/")
+        send_account_email(
+            email,
+            "Reset your InstaStoryGo password",
+            f"Reset your password: {base_url}/reset-password?token={token}\n"
+            "This link expires in one hour.",
+        )
+    return render(request, "auth.html", mode="forgot", role="creator",
+                  error="", values={}, notice=
+                  "If that account exists and email delivery is configured, "
+                  "a reset link has been sent.")
+
+
+@router.get("/reset-password", response_class=HTMLResponse)
+async def reset_password_page(request: Request) -> Response:
+    return render(request, "auth.html", mode="reset", role="creator",
+                  error="", values={"token": request.query_params.get("token", "")},
+                  notice="")
+
+
+@router.post("/reset-password")
+async def reset_password_submit(request: Request) -> Response:
+    form = await request.form()
+    token = str(form.get("token", ""))
+    password = str(form.get("password", ""))
+    if not _check_csrf(request, form):
+        return render(request, "auth.html", status=400, mode="reset", role="creator",
+                      error="Your session expired. Please try again.",
+                      values={"token": token}, notice="")
+    try:
+        user = accounts.consume_recovery_token(token, "reset", password)
+    except ValueError as exc:
+        return render(request, "auth.html", status=400, mode="reset", role="creator",
+                      error=str(exc), values={"token": token}, notice="")
+    if user is None:
+        return render(request, "auth.html", status=400, mode="reset", role="creator",
+                      error="This reset link is invalid or has expired.",
+                      values={"token": ""}, notice="")
+    return render(request, "auth.html", mode="login", role="creator",
+                  error="", values={"email": str(user["email"])},
+                  notice="Password updated. You can log in now.")
+
+
+@router.get("/verify-email", response_class=HTMLResponse)
+async def verify_email(request: Request) -> Response:
+    token = request.query_params.get("token", "")
+    user = accounts.consume_recovery_token(token, "verify") if token else None
+    if user is None:
+        return render(request, "auth.html", mode="login", role="creator",
+                      error="This verification link is invalid or has expired.",
+                      values={}, notice="")
+    return render(request, "auth.html", mode="login", role="creator",
+                  error="", values={"email": str(user["email"])},
+                  notice="Email verified. You can log in now.")
 
 
 @router.post("/logout")
@@ -998,6 +1115,29 @@ def run_job(job: dict[str, Any]) -> None:
     elif kind == "order_expiry":
         market.audit(None, "order_expiry_run", "subscription_order", None,
                      {"expired": billing.expire_orders()})
+    elif kind == "database_backup":
+        backup_dir = os.environ.get("ISG_BACKUP_DIR", "").strip()
+        recipient = os.environ.get("ISG_BACKUP_AGE_RECIPIENT", "").strip()
+        confirmation = os.environ.get("ISG_BACKUP_CONFIRMATION", "").strip()
+        if not backup_dir or not recipient or confirmation != "1":
+            raise RuntimeError("database backup is not configured")
+        if is_postgres():
+            service = os.environ.get("ISG_BACKUP_PG_SERVICE", "").strip()
+            if not service:
+                raise RuntimeError("PostgreSQL backup service is not configured")
+            from scripts.db_backup import create_postgres_backup
+            destination = Path(backup_dir) / f"postgres-{time.strftime('%Y%m%dT%H%M%SZ')}.age"
+            create_postgres_backup(service, destination, recipient)
+            market.audit(None, "database_backup_run", "database", None,
+                         {"source": "postgres", "backup": destination.name})
+        else:
+            data_dir = os.environ.get("DATA_DIR", "data").strip() or "data"
+            from scripts.db_backup import create_directory_backups
+            results = create_directory_backups(
+                Path(data_dir), Path(backup_dir), recipient
+            )
+            market.audit(None, "database_backup_run", "database", None,
+                         {"source": "sqlite", "databases": len(results)})
     else:
         raise ValueError(f"unknown job kind: {kind}")
 
@@ -1016,6 +1156,11 @@ def enqueue_daily_jobs() -> int:
     for kind in ("subscription_expiry", "renewal_reminders", "order_expiry"):
         if jobs.enqueue(kind, f"{kind}:{day}", {}):
             created += 1
+    if (
+        os.environ.get("ISG_BACKUP_CONFIRMATION", "").strip() == "1"
+        and jobs.enqueue("database_backup", f"database_backup:{day}", {})
+    ):
+        created += 1
     return created
 
 
@@ -1323,8 +1468,11 @@ async def subscription_mandate(request: Request) -> Response:
                       **context)
     try:
         subscription = gateway.create_subscription(
-            plan_id, total_count=12, notes={"owner_type": kind, "owner_id": str(owner_id),
-                                            "plan": plan_name})
+            plan_id,
+            total_count=1 if plan_name.endswith("_annual") else 12,
+            notes={"owner_type": kind, "owner_id": str(owner_id),
+                   "plan": plan_name},
+        )
     except gateway.GatewayError as exc:
         market.audit(user["id"], "mandate_create_failed", "subscription", owner_id,
                      {"reason": str(exc)[:120]})
@@ -1332,7 +1480,7 @@ async def subscription_mandate(request: Request) -> Response:
                       error="The provider refused the subscription request. Nothing changed.",
                       **context)
     billing.create_mandate(kind, owner_id, plan_name, str(subscription["id"]),
-                           total_count=12,
+                           total_count=1 if plan_name.endswith("_annual") else 12,
                            status=str(subscription.get("status", "created")).upper())
     market.audit(user["id"], "mandate_created", "subscription", owner_id,
                  {"plan": plan_name})

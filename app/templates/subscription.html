@@ -95,7 +95,7 @@
   <article class="panel" style="display:flex;flex-direction:column;gap:10px">
     <div class="row-between"><h2 style="margin:0">{{ name.replace('_', ' ')|title }}</h2>{% if plan and plan.plan == name %}<span class="badge badge-green">Current</span>{% endif %}</div>
     {% set is_free = cfg.price_inr == 0 and name.endswith('_free') %}
-    <div>{% if cfg.price_inr %}<span style="font-family:var(--font-display);font-size:1.8rem;font-weight:700">₹{{ '{:,}'.format(cfg.price_inr) }}</span><span class="muted">/month</span>{% elif is_free %}<span style="font-family:var(--font-display);font-size:1.8rem;font-weight:700">Free</span><span class="muted"> · no card required</span>{% else %}<span style="font-family:var(--font-display);font-size:1.8rem;font-weight:700">Custom</span><span class="muted"> · talk to sales</span>{% endif %}</div>
+    <div>{% if cfg.price_inr %}<span style="font-family:var(--font-display);font-size:1.8rem;font-weight:700">₹{{ '{:,}'.format(cfg.price_inr) }}</span><span class="muted">{% if name.endswith('_annual') %}/year{% else %}/month{% endif %}</span>{% elif is_free %}<span style="font-family:var(--font-display);font-size:1.8rem;font-weight:700">Free</span><span class="muted"> · no card required</span>{% else %}<span style="font-family:var(--font-display);font-size:1.8rem;font-weight:700">Custom</span><span class="muted"> · talk to sales</span>{% endif %}</div>
     <ul style="list-style:none;padding:0;margin:0;display:grid;gap:7px">
       {% for key, value in cfg.limits.items() %}<li class="muted" style="font-size:.8rem;display:flex;gap:7px">{{ icon('check', 14) }} {{ key.replace('_', ' ')|title }}: {{ value }}</li>{% endfor %}
     </ul>
@@ -114,7 +114,7 @@
     <form method="post" action="/app/subscription/mandate">
       <input type="hidden" name="csrf" value="{{ csrf_token }}">
       <input type="hidden" name="plan" value="{{ name }}">
-      <button class="btn btn-ghost btn-block" type="submit" {% if not (mandate_plans or {}).get(name) %}disabled{% endif %}>{{ icon('refresh', 14) }} Auto-renew monthly</button>
+      <button class="btn btn-ghost btn-block" type="submit" {% if not (mandate_plans or {}).get(name) %}disabled{% endif %}>{{ icon('refresh', 14) }} {% if name.endswith('_annual') %}Auto-renew annually{% else %}Auto-renew monthly{% endif %}</button>
     </form>
     {% if not (mandate_plans or {}).get(name) %}<p class="muted" style="font-size:.72rem">No Razorpay plan id mapped for this plan.</p>{% endif %}
     {% endif %}
