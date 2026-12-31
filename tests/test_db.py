@@ -215,6 +215,9 @@ class DatabaseConfigurationTests(unittest.TestCase):
         class CloseableConnection:
             def __init__(self):
                 self.closed = False
+                self.rolled_back = False
+            def rollback(self):
+                self.rolled_back = True
 
             def close(self):
                 self.closed = True
@@ -235,10 +238,13 @@ class DatabaseConfigurationTests(unittest.TestCase):
 
         self.assertTrue(connection._conn is None)
         self.assertTrue(closeable.closed)
+        self.assertTrue(closeable.rolled_back)
         close_pool()
 
     def test_postgres_pool_shutdown_and_connection_close_failures_are_silent(self) -> None:
         class FailingConnection:
+            def rollback(self):
+                raise RuntimeError("rollback failed")
             def close(self):
                 raise RuntimeError(
                     "postgresql://close-user:password@private-db.example/prod"

@@ -336,6 +336,48 @@ class PostgresTests(unittest.TestCase):
         self.assertEqual(len(self.market.campaigns_for_brand(brand_a["id"])), 1)
         self.assertEqual(len(self.market.campaigns_for_brand(brand_b["id"])), 0)
 
+    def test_postgres_failed_migration_rolls_back_and_is_not_ledgered(self):
+        from app.db import MigrationError, Migrations
+
+        migration = Migrations(self.conn, "migration_probe")
+        script = (
+            "CREATE TABLE migration_rollback_probe "
+            "(id SERIAL PRIMARY KEY, value TEXT); "
+            "INSERT INTO missing_table VALUES (1)"
+        )
+        with self.assertRaises(MigrationError):
+            migration.run({1: script})
+        row = self.conn.execute(
+            "SELECT to_regclass('migration_rollback_probe') AS name"
+        ).fetchone()
+        self.assertIsNone(row["name"])
+        self.assertEqual(migration.applied(), set())
+
+    def test_postgres_case_insensitive_sort_queries(self):
+        self.accounts.create_user(
+            f"pg-sort-z-{time.time()}@example.com", "password123", "creator", "zeta"
+        )
+        self.accounts.create_user(
+            f"pg-sort-a-{time.time()}@example.com", "password123", "creator", "Alpha"
+        )
+        users = self.accounts.admin_users(sort="name", limit=100)
+        names = [row["name"] for row in users if row["name"] in ("zeta", "Alpha")]
+        self.assertEqual(names, ["Alpha", "zeta"])
+
+        brand_owner = self.accounts.create_user(
+            f"pg-sort-brand-{time.time()}@example.com",
+            "password123",
+            "brand",
+            "Brand Sort",
+        )
+        self.market.upsert_brand(
+            brand_owner["id"],
+            brand_name="zulu",
+            category="Beauty",
+        )
+        brands = self.market.search_brands(sort="name")
+        self.assertIn("zulu", [row["brand_name"] for row in brands])
+
     def test_key_indexes_exist(self):
         rows = self.conn.execute(
             "SELECT indexname FROM pg_indexes WHERE schemaname='public'").fetchall()

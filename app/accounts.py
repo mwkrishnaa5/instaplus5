@@ -8,7 +8,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .db import Migrations, atomic, connect, ensure_column, integrity_error_types
+from .db import (
+    Migrations,
+    atomic,
+    connect,
+    ensure_column,
+    integrity_error_types,
+    is_postgres,
+)
 
 ROLES = ("creator", "brand", "admin")
 PBKDF2_ROUNDS = 240_000
@@ -473,7 +480,7 @@ class AccountStore:
             params.append(int(date_to))
         order = "created_at DESC"
         if sort == "name":
-            order = "name COLLATE NOCASE ASC"
+            order = "LOWER(name) ASC" if is_postgres() else "name COLLATE NOCASE ASC"
         elif sort == "last_login":
             order = "last_login_at DESC"
         elif sort == "created_at_asc":

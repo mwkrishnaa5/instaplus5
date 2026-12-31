@@ -17,6 +17,7 @@ DDL_REWRITES = (
     (re.compile(r"INTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT", re.IGNORECASE), "SERIAL PRIMARY KEY"),
     (re.compile(r"\bAUTOINCREMENT\b", re.IGNORECASE), ""),
     (re.compile(r"\bREAL\b", re.IGNORECASE), "DOUBLE PRECISION"),
+    (re.compile(r"\bCOLLATE\s+NOCASE\b", re.IGNORECASE), ""),
 )
 
 _AUTHORIZED_TEST_DATABASE_URL: str | None = None
@@ -311,7 +312,16 @@ class PostgresConnection:
                 conn = self._conn
                 self._conn = None
                 try:
-                    self._pool.putconn(conn)
+                    try:
+                        conn.rollback()
+                    except Exception:  # noqa: BLE001 - pool rollback failure is non-fatal
+                        try:
+                            conn.close()
+                        except Exception:  # noqa: BLE001 - close failure is queued safely
+                            _PG_PENDING_CONNECTIONS.append(conn)
+                        conn = None
+                    if conn is not None:
+                        self._pool.putconn(conn)
                 except Exception:  # noqa: BLE001 - never expose pool/backend details
                     try:
                         conn.close()
