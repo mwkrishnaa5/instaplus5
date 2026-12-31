@@ -8,10 +8,10 @@
 
 ## Latest completed test run
 
-- Passed: 341
+- Passed: 345
 - Skipped: 26
 - Failed: 0
-- Duration: 22.16 seconds
+- Duration: 26.70 seconds
 
 ## Additional verification
 
@@ -21,6 +21,8 @@
 - `npx playwright install chromium`: passed.
 - `npx playwright install-deps chromium`: passed.
 - `npm run test:e2e`: 3 Chromium smoke tests passed.
+- Docker: `docker build -t instaplus5:review .` passed.
+- Container: `/api/live` and `/api/ready` both returned HTTP 200.
 - Frontend build script: not configured; no production build command is available.
 
 ## Warning
@@ -37,5 +39,5 @@ The warning recommends installing httpx2.
 - Passing tests do not establish staging or production readiness.
 
 ## Conclusion
-The integrated branch reported 341 backend tests passed, 26 skipped,
+The integrated branch reported 345 backend tests passed, 26 skipped,
 0 failed, plus 3 passing Chromium smoke tests.

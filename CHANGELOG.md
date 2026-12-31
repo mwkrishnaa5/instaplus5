@@ -16,6 +16,16 @@
 - Verified 341 backend tests pass with 26 skipped, and 3 Playwright Chromium
   smoke tests pass.
 
+### Post-review reliability fixes
+- Added stale `PROCESSING` webhook lease reclamation and provider retry reclaiming.
+- Added a daily webhook recovery job.
+- Synchronized admin verification status with `email_verified`.
+- Verification-token consumption now updates both verification fields.
+- Protected routes now invalidate suspended, rejected and unverified sessions.
+- Added per-IP authentication attempt limiting.
+- Added account v2/v3 legacy checksum reconciliation regression coverage.
+- Added Ruff to runtime dependencies and fixed CI/Docker health configuration.
+
 ### Pending feature implementation
 - Account email verification and password reset: versioned account migration, hashed
   expiring single-use recovery tokens, CSRF-protected routes, and optional SMTP delivery.

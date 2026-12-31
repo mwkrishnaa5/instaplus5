@@ -257,21 +257,26 @@ class SubscriptionStore:
             " WHERE owner_type=? AND owner_id=?", (int(time.time()), owner_type, owner_id))
         self._db.commit()
 
-    def claim_event(self, event_id: str, provider: str = "razorpay") -> bool:
+    def claim_event(self, event_id: str, provider: str = "razorpay",
+                    lease_seconds: int = 900, now: int | None = None) -> bool:
         """Claim a new or failed event; completed and concurrent events are duplicates."""
         lock_clause = " FOR UPDATE" if is_postgres() else ""
-        now = int(time.time())
+        now = int(time.time()) if now is None else now
         try:
             with self._lock, atomic(self._db, immediate=True):
                 row = self._db.execute(
-                    "SELECT status, attempts FROM webhook_events"
+                    "SELECT status, attempts, received_at FROM webhook_events"
                     " WHERE event_id=? AND provider=?" + lock_clause,
                     (event_id, provider),
                 ).fetchone()
                 if row is not None:
                     status = str(row["status"] or "")
-                    if status == "COMPLETED" or status == "PROCESSING":
+                    if status == "COMPLETED":
                         return False
+                    if status == "PROCESSING":
+                        received_at = int(row["received_at"] or 0)
+                        if now - received_at < max(60, lease_seconds):
+                            return False
                     attempts = int(row["attempts"] or 0) + 1
                     self._db.execute(
                         "UPDATE webhook_events SET status='PROCESSING', attempts=?,"
@@ -295,6 +300,22 @@ class SubscriptionStore:
                 " completed_at=? WHERE event_id=? AND provider=?",
                 (int(time.time()), event_id, provider),
             )
+
+    def reclaim_stale_events(self, lease_seconds: int = 900,
+                             provider: str = "razorpay",
+                             now: int | None = None) -> int:
+        """Move crashed webhook leases out of PROCESSING so provider retries can claim them."""
+        now = int(time.time()) if now is None else now
+        cutoff = now - max(60, lease_seconds)
+        with self._lock, atomic(self._db, immediate=True):
+            cursor = self._db.execute(
+                "UPDATE webhook_events SET status='FAILED', last_error=?,"
+                " completed_at=NULL"
+                " WHERE provider=? AND status='PROCESSING' AND received_at<=?",
+                ("processing lease expired", provider, cutoff),
+            )
+            reclaimed = getattr(cursor, "rowcount", 0) or 0
+        return reclaimed
 
     def fail_event(self, event_id: str, error: str,
                    provider: str = "razorpay") -> None:

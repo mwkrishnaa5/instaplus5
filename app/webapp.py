@@ -41,6 +41,7 @@ from .jobs import JobsStore, Scheduler
 from .market import MarketStore
 from .matching import match_creators
 from .notifications import NotificationStore
+from .security import RateLimiter
 from .social import SocialStore, key_is_default
 
 log = logging.getLogger("insta-stories-viewer.webapp")
@@ -61,6 +62,7 @@ _initialized = False
 SESSION_COOKIE = "isg_session"
 CSRF_COOKIE = "isg_csrf"
 CATEGORIES = ("Beauty", "Fashion", "Fitness", "Food", "Tech", "Travel", "Gaming", "Parenting", "Finance")
+AUTH_LIMITER = RateLimiter(300, window=60.0)
 
 
 def _smtp_configured() -> bool:
@@ -288,7 +290,19 @@ def _web() -> Any:
 
 
 def current_user(request: Request) -> Any:
-    return accounts.session_user(request.cookies.get(SESSION_COOKIE))
+    user = accounts.session_user(request.cookies.get(SESSION_COOKIE))
+    if user is None:
+        return None
+    status = str(user["account_status"] or "ACTIVE")
+    if status != "ACTIVE":
+        accounts.delete_session(request.cookies.get(SESSION_COOKIE))
+        return None
+    if str(user["provider"] or "email") == "email" and not int(
+        user["email_verified"] or 0
+    ):
+        accounts.delete_session(request.cookies.get(SESSION_COOKIE))
+        return None
+    return user
 
 
 def _csrf(request: Request) -> str:
@@ -299,6 +313,11 @@ def _check_csrf(request: Request, form: Any) -> bool:
     sent = str(form.get("csrf", ""))
     stored = request.cookies.get(CSRF_COOKIE, "")
     return bool(sent and stored and secrets.compare_digest(sent, stored))
+
+
+def _auth_limited(request: Request) -> bool:
+    address = request.client.host if request.client else "unknown"
+    return not AUTH_LIMITER.allow(address)
 
 
 def render(request: Request, name: str, status: int = 200, **extra: Any) -> HTMLResponse:
@@ -346,6 +365,8 @@ async def signup_page(request: Request, role: str = "creator") -> Response:
 @router.post("/signup")
 async def signup_submit(request: Request) -> Response:
     form = await request.form()
+    if _auth_limited(request):
+        return JSONResponse({"error": "too many authentication attempts"}, status_code=429)
     values = {k: str(form.get(k, "")) for k in (
         "name", "email", "role", "phone", "country", "state", "city",
         "ig_username", "category", "brand_name", "website",
@@ -430,6 +451,8 @@ async def login_page(request: Request) -> Response:
 @router.post("/login")
 async def login_submit(request: Request) -> Response:
     form = await request.form()
+    if _auth_limited(request):
+        return JSONResponse({"error": "too many authentication attempts"}, status_code=429)
     email = str(form.get("email", ""))
     if not _check_csrf(request, form):
         return render(request, "auth.html", status=400, mode="login", role="creator",
@@ -819,6 +842,8 @@ async def forgot_password_page(request: Request) -> Response:
 @router.post("/forgot-password")
 async def forgot_password_submit(request: Request) -> Response:
     form = await request.form()
+    if _auth_limited(request):
+        return JSONResponse({"error": "too many authentication attempts"}, status_code=429)
     email = str(form.get("email", "")).strip()
     if not _check_csrf(request, form):
         return render(request, "auth.html", status=400, mode="forgot", role="creator",
@@ -850,6 +875,8 @@ async def reset_password_page(request: Request) -> Response:
 @router.post("/reset-password")
 async def reset_password_submit(request: Request) -> Response:
     form = await request.form()
+    if _auth_limited(request):
+        return JSONResponse({"error": "too many authentication attempts"}, status_code=429)
     token = str(form.get("token", ""))
     password = str(form.get("password", ""))
     if not _check_csrf(request, form):
@@ -896,6 +923,8 @@ async def verify_email(request: Request) -> Response:
 @router.post("/verify-email/resend")
 async def resend_verification(request: Request) -> Response:
     form = await request.form()
+    if _auth_limited(request):
+        return JSONResponse({"error": "too many authentication attempts"}, status_code=429)
     email = str(form.get("email", "")).strip()
     if not _check_csrf(request, form):
         return render(request, "auth.html", status=400, mode="pending",
@@ -1799,6 +1828,10 @@ def run_job(job: dict[str, Any]) -> None:
     elif kind == "order_expiry":
         market.audit(None, "order_expiry_run", "subscription_order", None,
                      {"expired": billing.expire_orders()})
+    elif kind == "webhook_recovery":
+        reclaimed = billing.reclaim_stale_events()
+        market.audit(None, "webhook_recovery_run", "subscription", None,
+                     {"reclaimed": reclaimed})
     elif kind == "database_backup":
         backup_dir = os.environ.get("ISG_BACKUP_DIR", "").strip()
         recipient = os.environ.get("ISG_BACKUP_AGE_RECIPIENT", "").strip()
@@ -1837,7 +1870,12 @@ def enqueue_daily_jobs() -> int:
         if jobs.enqueue("refresh_competitors", f"competitors:{brand}:{day}",
                         {"brand_id": brand}):
             created += 1
-    for kind in ("subscription_expiry", "renewal_reminders", "order_expiry"):
+    for kind in (
+        "subscription_expiry",
+        "renewal_reminders",
+        "order_expiry",
+        "webhook_recovery",
+    ):
         if jobs.enqueue(kind, f"{kind}:{day}", {}):
             created += 1
     if (

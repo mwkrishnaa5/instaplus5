@@ -241,6 +241,25 @@ class MandateTests(unittest.TestCase):
                  if n["kind"] == "subscription"]
         self.assertEqual(len(notes), 1)
 
+    def test_stale_processing_lease_is_reclaimed_and_retriable(self):
+        event_id = "evt_stale_processing"
+        now = int(time.time())
+        self.assertTrue(webapp.billing.claim_event(event_id, now=now))
+        self.assertFalse(webapp.billing.claim_event(event_id, now=now + 100))
+        self.assertTrue(webapp.billing.claim_event(
+            event_id, lease_seconds=900, now=now + 901
+        ))
+
+        reclaim_id = "evt_reclaim_processing"
+        self.assertTrue(webapp.billing.claim_event(reclaim_id, now=now))
+        reclaimed = webapp.billing.reclaim_stale_events(
+            lease_seconds=900, now=now + 901
+        )
+        self.assertGreaterEqual(reclaimed, 1)
+        self.assertTrue(webapp.billing.claim_event(
+            reclaim_id, lease_seconds=900, now=now + 902
+        ))
+
     def test_failed_activation_can_be_retried(self):
         creator, client = self.creator("m-retry@example.com", "mretry")
         _, subscription_id = self.create_mandate(client)

@@ -49,6 +49,42 @@ class AccountRecoveryTests(unittest.TestCase):
             ).fetchone()
             self.assertIsNotNone(table)
 
+    def test_legacy_pr2_v2_checksum_is_reconciled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "legacy.db"
+            store = AccountStore(path)
+            store._db.execute(
+                "UPDATE db_migrations SET checksum=?"
+                " WHERE component='accounts' AND version=2",
+                (
+                    __import__("hashlib").sha256(
+                        b"account_email_verification_and_recovery_v2"
+                    ).hexdigest(),
+                ),
+            )
+            store._db.commit()
+            store.close()
+
+            reconciled = AccountStore(path)
+            self.addCleanup(reconciled.close)
+            row = reconciled._db.execute(
+                "SELECT checksum FROM db_migrations"
+                " WHERE component='accounts' AND version=2"
+            ).fetchone()
+            expected = __import__("hashlib").sha256(
+                b"account_registration_fields_v2"
+            ).hexdigest()
+            self.assertEqual(row["checksum"], expected)
+            self.assertIn(
+                "provider",
+                {
+                    col["name"]
+                    for col in reconciled._db.execute(
+                        "PRAGMA table_info(users)"
+                    ).fetchall()
+                },
+            )
+
     def test_existing_users_preserve_data_through_v2_and_v3(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "legacy.db"
@@ -167,6 +203,48 @@ class AccountRecoveryTests(unittest.TestCase):
         self.assertEqual(int(row["email_verified"]), 1)
         self.assertIsNone(webapp.accounts.consume_recovery_token(token or "", "verify"))
         self.assertEqual(owner["email"], "verify@example.com")
+
+    def test_existing_session_is_rejected_for_suspended_or_pending_user(self):
+        suspended = webapp.accounts.create_user(
+            "suspended-session@example.com",
+            "password123",
+            "creator",
+            "Suspended",
+            account_status="SUSPENDED",
+            verification_status="VERIFIED",
+            email_verified=1,
+        )
+        suspended_token = webapp.accounts.create_session(suspended["id"])
+        client = TestClient(webapp._web().app)
+        self.addCleanup(client.close)
+        client.cookies.set("isg_session", suspended_token)
+        self.assertEqual(client.get("/app/", follow_redirects=False).status_code, 303)
+
+        pending = webapp.accounts.create_user(
+            "pending-session@example.com",
+            "password123",
+            "creator",
+            "Pending",
+            account_status="ACTIVE",
+            verification_status="PENDING",
+            email_verified=0,
+        )
+        pending_token = webapp.accounts.create_session(pending["id"])
+        client.cookies.set("isg_session", pending_token)
+        self.assertEqual(client.get("/app/", follow_redirects=False).status_code, 303)
+
+    def test_admin_verification_status_syncs_email_verified(self):
+        owner = webapp.accounts.create_user(
+            "admin-verify@example.com", "password123", "creator", "Admin Verify"
+        )
+        webapp.accounts.set_verification_status(owner["id"], "VERIFIED")
+        row = webapp.accounts.user(owner["id"])
+        self.assertEqual(row["verification_status"], "VERIFIED")
+        self.assertEqual(int(row["email_verified"]), 1)
+        webapp.accounts.set_verification_status(owner["id"], "PENDING")
+        row = webapp.accounts.user(owner["id"])
+        self.assertEqual(row["verification_status"], "PENDING")
+        self.assertEqual(int(row["email_verified"]), 0)
 
     def test_request_metrics_require_admin_and_return_aggregates(self):
         admin = webapp.accounts.create_user(

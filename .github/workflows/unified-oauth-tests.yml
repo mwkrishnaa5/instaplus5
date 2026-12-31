@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - fix/meta-unified-workspace-oauth
+      - integrate/pr1-pr2-main
   pull_request:
     branches:
       - main

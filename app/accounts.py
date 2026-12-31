@@ -312,7 +312,8 @@ class AccountStore:
             raise ValueError("invalid verification status")
         with self._lock:
             cur = self._db.execute(
-                "UPDATE users SET verification_status=? WHERE id=?", (status, user_id)
+                "UPDATE users SET verification_status=?, email_verified=? WHERE id=?",
+                (status, 1 if status == "VERIFIED" else 0, user_id),
             )
             self._db.commit()
         return cur.rowcount == 1
@@ -380,7 +381,8 @@ class AccountStore:
                 return None
             if purpose == "verify":
                 self._db.execute(
-                    "UPDATE users SET email_verified=1 WHERE id=?",
+                    "UPDATE users SET email_verified=1, verification_status='VERIFIED'"
+                    " WHERE id=?",
                     (int(row["user_id"]),),
                 )
             else:
