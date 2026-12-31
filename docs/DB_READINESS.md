@@ -195,6 +195,14 @@ The following items remain external implementation or operational gaps:
 - Restore remains an explicit review/drill operation and is never invoked automatically.
 - SMTP, backup and database settings are represented in `.env.example` and `render.yaml`;
   deployment secrets remain unset and must be configured outside source control.
+- Legacy SQLite import coverage now includes account auxiliary tables,
+  marketplace, evidence, billing, social, competitors, jobs, conversations,
+  notifications, lookup, and both token stores. `cache.db` and `db_migrations`
+  are intentionally excluded. `db_migrations` is rebuilt from the migration
+  catalog rather than copied from SQLite.
+- Disposable representative import rehearsal verified source-to-target
+  reconciliation, duplicate replay, interrupted-import rollback, account,
+  subscription, payment, webhook, creator, social, and token preservation.
 
 ### Remaining SQLite-only dependencies
 

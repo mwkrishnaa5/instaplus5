@@ -128,9 +128,10 @@ mock and weaker than production: no managed database, failover, backup or restor
 
 | Command | Result |
 |---|---|
-| `python -m unittest discover -s tests` | 347 tests, OK (28 skipped: PostgreSQL/live/optional infrastructure) |
+| `python -m unittest discover -s tests` | 350 tests executed, OK (29 skipped: PostgreSQL/live/optional infrastructure) |
 | `npm run test:e2e` | 3 Chromium smoke tests, OK |
-| PostgreSQL 17.12 disposable migration suite | 35 integration/safety tests, OK |
+| PostgreSQL 17.12 disposable migration suite | 36 integration/safety tests, OK |
+| Legacy SQLite import reconciliation rehearsal | Account, marketplace, billing, social and token tables; duplicate and rollback tests, OK |
 | `TEST_DATABASE_URL=... python -m unittest tests.test_postgres` | 12 tests, OK on PostgreSQL 17.12 |
 | `ISG_RUN_LIVE_TESTS=1 LLM_API_KEY=... python -m unittest tests.test_live_llm` | not run: no key |
 | `ISG_RUN_LIVE_TESTS=1 IG_*` live Meta tests | not run: no credentials |

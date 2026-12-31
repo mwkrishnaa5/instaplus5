@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import tempfile
 import threading
 import time
@@ -335,6 +336,292 @@ class PostgresTests(unittest.TestCase):
                                     ends_at="2026-12-20")
         self.assertEqual(len(self.market.campaigns_for_brand(brand_a["id"])), 1)
         self.assertEqual(len(self.market.campaigns_for_brand(brand_b["id"])), 0)
+
+    def test_legacy_import_rehearsal_duplicate_retry_and_conflict_rollback(self):
+        import psycopg
+        from psycopg.rows import dict_row
+
+        from app.social import encrypt
+        from scripts.db_import import (
+            ImportSafetyError,
+            _source_rows,
+            _validate_supported_row_types,
+            _validate_tokens,
+            import_rows,
+        )
+
+        saved = (
+            os.environ.get("META_TOKEN_ENCRYPTION_KEY"),
+            os.environ.get("TOKEN_ENCRYPTION_KEY"),
+        )
+        test_key = "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
+        os.environ["META_TOKEN_ENCRYPTION_KEY"] = test_key
+        os.environ["TOKEN_ENCRYPTION_KEY"] = test_key
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                with sqlite3.connect(root / "accounts.db") as db:
+                    db.execute(
+                        "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT,"
+                        " password_hash TEXT, salt TEXT, role TEXT, name TEXT,"
+                        " created_at INTEGER, provider TEXT, account_status TEXT,"
+                        " verification_status TEXT, email_verified INTEGER)"
+                    )
+                    db.execute(
+                        "CREATE TABLE sessions (token TEXT PRIMARY KEY, user_id INTEGER,"
+                        " created_at INTEGER, expires_at INTEGER)"
+                    )
+                    db.execute(
+                        "CREATE TABLE provider_identities (id INTEGER PRIMARY KEY, user_id INTEGER,"
+                        " provider TEXT, provider_subject TEXT, email TEXT,"
+                        " profile_picture_url TEXT, created_at INTEGER)"
+                    )
+                    db.execute(
+                        "CREATE TABLE login_events (id INTEGER PRIMARY KEY, user_id INTEGER,"
+                        " email TEXT, provider TEXT, success INTEGER, ip_address TEXT,"
+                        " user_agent TEXT, failure_reason TEXT, created_at INTEGER)"
+                    )
+                    db.execute(
+                        "CREATE TABLE account_recovery_tokens (id INTEGER PRIMARY KEY,"
+                        " user_id INTEGER, purpose TEXT, token_digest TEXT, expires_at INTEGER,"
+                        " used_at INTEGER, created_at INTEGER)"
+                    )
+                    db.execute(
+                        "INSERT INTO users VALUES(9001,'legacy-import@example.com','hash','salt',"
+                        "'creator','Legacy Import',1,'email','ACTIVE','VERIFIED',1)"
+                    )
+                    db.execute(
+                        "INSERT INTO sessions VALUES('legacy-session',9001,1,2147483600)"
+                    )
+                    db.execute(
+                        "INSERT INTO provider_identities VALUES(9001,9001,'google',"
+                        "'legacy-google-sub','legacy-import@example.com','',1)"
+                    )
+                    db.execute(
+                        "INSERT INTO login_events VALUES(9001,9001,"
+                        "'legacy-import@example.com','email',1,'127.0.0.1','test','',1)"
+                    )
+                    db.execute(
+                        "INSERT INTO account_recovery_tokens VALUES(9001,9001,'verify',"
+                        "'00000000000000000000000000000000000000000000000000',2147483600,"
+                        "NULL,1)"
+                    )
+
+                with sqlite3.connect(root / "marketplace.db") as db:
+                    db.execute(
+                        "CREATE TABLE brand_profiles (id INTEGER PRIMARY KEY, user_id INTEGER,"
+                        " brand_name TEXT, website TEXT, category TEXT, about TEXT,"
+                        " created_at INTEGER, phone TEXT, country TEXT, state TEXT,"
+                        " city TEXT, profile_picture_url TEXT, verification_status TEXT,"
+                        " account_status TEXT, profile_completion INTEGER, contact_name TEXT,"
+                        " logo_url TEXT)"
+                    )
+                    db.execute(
+                        "INSERT INTO brand_profiles VALUES(9001,9001,'Legacy Brand','','Tech','',"
+                        "1,'','','','','','VERIFIED','ACTIVE',50,'Legacy Brand','')"
+                    )
+                    db.execute(
+                        "CREATE TABLE campaigns (id INTEGER PRIMARY KEY, brand_id INTEGER,"
+                        " title TEXT, description TEXT, category TEXT, budget_cents INTEGER,"
+                        " currency TEXT, deliverables TEXT, starts_at TEXT, ends_at TEXT,"
+                        " status TEXT, created_at INTEGER)"
+                    )
+                    db.execute(
+                        "INSERT INTO campaigns VALUES(9001,9001,'Legacy Campaign','Reusable',"
+                        "'Tech',100000,'INR','1 post','2026-12-01','2026-12-31','OPEN',1)"
+                    )
+                    db.execute(
+                        "CREATE TABLE creator_profiles (id INTEGER PRIMARY KEY, user_id INTEGER,"
+                        " ig_username TEXT, display_name TEXT, category TEXT, followers INTEGER,"
+                        " engagement_rate REAL, created_at INTEGER, updated_at INTEGER,"
+                        " location TEXT, bio TEXT, portfolio_url TEXT, source_label TEXT,"
+                        " phone TEXT, country TEXT, state TEXT, city TEXT,"
+                        " profile_picture_url TEXT, verification_status TEXT,"
+                        " account_status TEXT, profile_completion INTEGER, full_name TEXT)"
+                    )
+                    db.execute(
+                        "INSERT INTO creator_profiles VALUES(9001,9001,'legacyimport',"
+                        "'Legacy Import','Tech',1000,2.5,1,1,'','','','CREATOR_REPORTED',"
+                        "'','','','','','VERIFIED','ACTIVE',50,'Legacy Import')"
+                    )
+                    db.execute(
+                        "CREATE TABLE collaborations (id INTEGER PRIMARY KEY, campaign_id INTEGER,"
+                        " creator_id INTEGER, agreed_cents INTEGER, attributed_followers INTEGER,"
+                        " status TEXT, started_at INTEGER, created_at INTEGER)"
+                    )
+                    db.execute(
+                        "INSERT INTO collaborations VALUES(9001,9001,9001,50000,100,"
+                        "'ACTIVE',1,1)"
+                    )
+                    db.execute(
+                        "CREATE TABLE payments (id INTEGER PRIMARY KEY, collaboration_id INTEGER,"
+                        " amount_cents INTEGER, kind TEXT, status TEXT, proof_url TEXT,"
+                        " note TEXT, paid_at INTEGER, created_at INTEGER)"
+                    )
+                    db.execute(
+                        "INSERT INTO payments VALUES(9001,9001,50000,'manual','PAID','',"
+                        "'legacy payment',1,1)"
+                    )
+
+                with sqlite3.connect(root / "billing.db") as db:
+                    db.execute(
+                        "CREATE TABLE subscriptions (id INTEGER PRIMARY KEY, owner_type TEXT,"
+                        " owner_id INTEGER, plan TEXT, status TEXT, started_at INTEGER,"
+                        " expires_at INTEGER)"
+                    )
+                    db.execute(
+                        "CREATE TABLE subscription_orders (id INTEGER PRIMARY KEY, order_id TEXT,"
+                        " owner_type TEXT, owner_id INTEGER, plan TEXT, amount_paise INTEGER,"
+                        " status TEXT, payment_id TEXT, created_at INTEGER, verified_at INTEGER)"
+                    )
+                    db.execute(
+                        "CREATE TABLE mandates (id INTEGER PRIMARY KEY, owner_type TEXT,"
+                        " owner_id INTEGER, plan TEXT, subscription_id TEXT, status TEXT,"
+                        " total_count INTEGER, paid_count INTEGER, current_start INTEGER,"
+                        " current_end INTEGER, charge_at INTEGER, created_at INTEGER,"
+                        " updated_at INTEGER)"
+                    )
+                    db.execute(
+                        "CREATE TABLE webhook_events (event_id TEXT PRIMARY KEY, provider TEXT,"
+                        " received_at INTEGER, status TEXT, attempts INTEGER, last_error TEXT,"
+                        " completed_at INTEGER)"
+                    )
+                    db.execute(
+                        "CREATE TABLE usage_counters (id INTEGER PRIMARY KEY, owner_type TEXT,"
+                        " owner_id INTEGER, feature TEXT, period TEXT, used INTEGER)"
+                    )
+                    db.execute(
+                        "INSERT INTO subscriptions VALUES(9001,'creator',9001,"
+                        "'creator_pro','ACTIVE',1,2147483600)"
+                    )
+                    db.execute(
+                        "INSERT INTO subscription_orders VALUES(9001,'legacy-order',"
+                        "'creator',9001,'creator_pro',99900,'PAID','legacy-payment',1,1)"
+                    )
+                    db.execute(
+                        "INSERT INTO mandates VALUES(9001,'creator',9001,'creator_pro',"
+                        "'legacy-mandate','ACTIVE',12,1,1,2147483600,2147483600,1,1)"
+                    )
+                    db.execute(
+                        "INSERT INTO webhook_events VALUES("
+                        "'legacy-webhook','razorpay',1,'COMPLETED',1,'',1)"
+                    )
+                    db.execute(
+                        "INSERT INTO usage_counters VALUES("
+                        "9001,'creator',9001,'ai_questions_per_day','2026-12-31',1)"
+                    )
+
+                with sqlite3.connect(root / "social.db") as db:
+                    db.execute(
+                        "CREATE TABLE social_accounts (id INTEGER PRIMARY KEY, owner_type TEXT,"
+                        " owner_id INTEGER, ig_user_id TEXT, username TEXT, account_type TEXT,"
+                        " status TEXT, connected_at INTEGER)"
+                    )
+                    db.execute(
+                        "CREATE TABLE oauth_tokens (id INTEGER PRIMARY KEY, account_id INTEGER,"
+                        " ciphertext TEXT, scopes TEXT, expires_at INTEGER, revoked_at INTEGER)"
+                    )
+                    db.execute(
+                        "INSERT INTO social_accounts VALUES(9001,'creator',9001,"
+                        "'1789001','legacyimport','MEDIA','CONNECTED',1)"
+                    )
+                    db.execute(
+                        "INSERT INTO oauth_tokens VALUES(9001,9001,?,?,NULL,NULL)",
+                        (encrypt("legacy-disposable-token"), ""),
+                    )
+
+                with sqlite3.connect(root / "instagram_login.db") as db:
+                    db.execute(
+                        "CREATE TABLE instagram_login (id INTEGER PRIMARY KEY,"
+                        " access_token TEXT, user_id TEXT, username TEXT,"
+                        " obtained_at INTEGER, expires_at INTEGER)"
+                    )
+                    db.execute(
+                        "INSERT INTO instagram_login VALUES(1,?,?, 'legacyinstagram',1,NULL)",
+                        (encrypt("legacy-instagram-token"), "1789001"),
+                    )
+
+                with sqlite3.connect(root / "unified_login.db") as db:
+                    db.execute(
+                        "CREATE TABLE unified_login (id INTEGER PRIMARY KEY,"
+                        " access_token TEXT, user_id TEXT, username TEXT,"
+                        " obtained_at INTEGER, expires_at INTEGER)"
+                    )
+                    db.execute(
+                        "INSERT INTO unified_login VALUES(1,?,?, 'legacyunified',1,NULL)",
+                        (encrypt("legacy-unified-token"), "1789001"),
+                    )
+
+                rows = _source_rows(root)
+                _validate_supported_row_types(rows)
+                legacy_tokens = _validate_tokens(rows)
+
+                url = os.environ["TEST_DATABASE_URL"]
+                with psycopg.connect(url, row_factory=dict_row) as target:
+                    cleanup_tables = (
+                        "account_recovery_tokens", "login_events", "moderation_notes",
+                        "provider_identities", "sessions", "creator_profiles",
+                        "brand_profiles", "campaigns", "collaborations", "payments",
+                        "subscriptions", "subscription_orders", "mandates",
+                        "webhook_events", "usage_counters", "oauth_tokens",
+                        "instagram_login", "unified_login", "social_accounts", "users",
+                    )
+                    for table in cleanup_tables:
+                        target.execute(f'DELETE FROM "{table}"')
+                    target.commit()
+                    target.execute(
+                        "INSERT INTO users(id,email,password_hash,salt,role,name,"
+                        " created_at,provider,account_status,verification_status,email_verified)"
+                        " VALUES(9001,'legacy-import@example.com','hash','salt','creator',"
+                        " 'Legacy Import',1,'email','ACTIVE','VERIFIED',1)"
+                    )
+                    target.execute(
+                        "INSERT INTO creator_profiles(id,user_id,ig_username,display_name,"
+                        " category,followers,engagement_rate,created_at,updated_at)"
+                        " VALUES(9001,9001,'conflict','Conflict','Beauty',1,1.0,1,1)"
+                    )
+                    target.commit()
+                    with self.assertRaises(ImportSafetyError):
+                        import_rows(rows, target, legacy_tokens)
+                    target.rollback()
+                    remaining_session = target.execute(
+                        "SELECT COUNT(*) AS count FROM sessions WHERE token='legacy-session'"
+                    ).fetchone()["count"]
+                    self.assertEqual(int(remaining_session), 0)
+
+                    target.execute("DELETE FROM creator_profiles WHERE id=9001")
+                    target.commit()
+                    first = import_rows(rows, target, legacy_tokens)
+                    self.assertGreaterEqual(first["sessions"]["inserted"], 1)
+                    second = import_rows(rows, target, legacy_tokens)
+                    self.assertEqual(second["users"]["inserted"], 0)
+
+                    counts = {
+                        table: target.execute(
+                            f'SELECT COUNT(*) AS count FROM "{table}"'
+                        ).fetchone()["count"]
+                        for table in (
+                            "users", "sessions", "creator_profiles", "subscriptions",
+                            "subscription_orders", "mandates", "social_accounts",
+                            "oauth_tokens", "instagram_login", "unified_login",
+                            "payments", "webhook_events", "usage_counters",
+                        )
+                    }
+                    self.assertGreaterEqual(counts["users"], 1)
+                    self.assertGreaterEqual(counts["subscriptions"], 1)
+                    self.assertGreaterEqual(counts["oauth_tokens"], 1)
+                    self.assertGreaterEqual(counts["payments"], 1)
+                    self.assertGreaterEqual(counts["webhook_events"], 1)
+                    self.assertGreaterEqual(counts["usage_counters"], 1)
+        finally:
+            if saved[0] is None:
+                os.environ.pop("META_TOKEN_ENCRYPTION_KEY", None)
+            else:
+                os.environ["META_TOKEN_ENCRYPTION_KEY"] = saved[0]
+            if saved[1] is None:
+                os.environ.pop("TOKEN_ENCRYPTION_KEY", None)
+            else:
+                os.environ["TOKEN_ENCRYPTION_KEY"] = saved[1]
 
     def test_postgres_failed_migration_rolls_back_and_is_not_ledgered(self):
         from app.db import MigrationError, Migrations

@@ -8,10 +8,10 @@
 
 ## Latest completed test run
 
-- Passed: 347
-- Skipped: 28
+- Passed: 350
+- Skipped: 29
 - Failed: 0
-- Duration: 28.72 seconds
+- Duration: 22.68 seconds
 
 ## Additional verification
 
@@ -29,6 +29,9 @@
   existing account-v1 row upgrade preserved data;
   custom-format dump was validated and restored into empty and encrypted-restore targets;
   restored targets had 38 tables, 21 migration rows and zero unvalidated constraints.
+- Representative legacy SQLite import rehearsal passed for account, marketplace,
+  billing, social, Instagram, Unified Login and token records. Duplicate retry
+  and conflict rollback were verified.
 - Frontend build script: not configured; no production build command is available.
 
 ## Warning
@@ -37,7 +40,7 @@ Using httpx with starlette.testclient is deprecated.
 The warning recommends installing httpx2.
 
 ## Important limitations
-- The 28 skipped tests include live/provider checks and any PostgreSQL tests without an explicit disposable target.
+- The 29 skipped tests include live/provider checks and any PostgreSQL tests without an explicit disposable target.
 - Managed/remote PostgreSQL and Render production migration are not verified.
 - Real Meta and Razorpay live transactions are not performed.
 - Real SMTP delivery is not performed.
@@ -45,6 +48,6 @@ The warning recommends installing httpx2.
 - Passing tests do not establish staging or production readiness.
 
 ## Conclusion
-The integrated branch reported 347 backend tests passed, 28 skipped,
+The integrated branch reported 350 backend tests executed, 29 skipped,
 0 failed, plus 3 passing Chromium smoke tests.
-The explicit loopback disposable PostgreSQL 17.12 suite reported 35 tests passed.
+The explicit loopback disposable PostgreSQL 17.12 suite reported 36 tests passed.

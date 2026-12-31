@@ -32,6 +32,13 @@
 - Explicitly rolled back pooled PostgreSQL connections before return.
 - Verified PostgreSQL 17.12 fresh migration, repeat migration and account-v1
   upgrade in a loopback disposable Docker database.
+
+### Legacy SQLite import rehearsal
+- Added complete account auxiliary table coverage, Unified Login table mapping,
+  source inventory, unsupported-type rejection and sequence checks.
+- Added a disposable PostgreSQL representative import test covering account,
+  creator, marketplace, billing, webhook, social and token preservation.
+- Verified duplicate replay, conflict rollback and retry behavior.
 - Verified custom-format dump archive listing and encrypted `age` restore into
   a separate empty disposable PostgreSQL database.
 
