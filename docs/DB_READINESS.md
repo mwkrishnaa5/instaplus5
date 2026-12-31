@@ -32,12 +32,14 @@ history, lookup audit errors, imported media metrics, and evidence provenance.
 Media files are not uploaded to local storage by the inspected application;
 media URLs and metadata are stored in `media_items`.
 
-`render.yaml` currently specifies `/tmp/data`, an optional `DATABASE_URL`, and
-no PostgreSQL resource or persistent disk. This is committed configuration
-evidence only, not proof of live Render configuration. On an ephemeral instance,
-SQLite business stores in that directory can be lost at restart, replacement,
-or deploy. Do not assume production data is present in any particular SQLite
-file or PostgreSQL database. The shared `connect()` layer now rejects missing
+`render.yaml` specifies `/tmp/data`, requires an operator-provided
+`DATABASE_URL`, and no longer presents PostgreSQL as optional. It does not
+provision a PostgreSQL resource or persistent disk. This is committed
+configuration evidence only, not proof of live Render configuration. On an
+ephemeral instance, SQLite business stores in that directory can be lost at
+restart, replacement, or deploy. Production data must use an approved managed
+PostgreSQL database. Do not assume production data is present in any particular
+SQLite file or PostgreSQL database. The shared `connect()` layer rejects missing
 production `DATABASE_URL` and non-PostgreSQL database URLs; SQLite remains
 available for isolated development and tests. The TTL cache intentionally
 remains a disposable local SQLite store.
@@ -170,6 +172,21 @@ The following items remain implementation or operational gaps:
   explicit disposable confirmation remain mandatory for remote targets.
 - Production backup/PITR configuration, encryption-key custody, actual row counts,
   sequence state and cutover ownership are unknown and require manual approval.
+
+### Implemented in this source pass
+
+- Account migrations are sequential and reconciled: v2 adds registration/provider/
+  moderation fields, while v3 adds `email_verified` and recovery tokens. The
+  migration runner recognizes the former PR #2 v2 checksum and safely rewrites
+  it to the reconciled v2 checksum after applying registration fields.
+- Account recovery adds migration v3 with `email_verified` and hashed single-use
+  recovery tokens; the migration is included in `scripts/db_migrate.py`.
+- Daily backup scheduling is available only with explicit `ISG_BACKUP_CONFIRMATION=1`,
+  `ISG_BACKUP_DIR`, and `ISG_BACKUP_AGE_RECIPIENT`; SQLite is backed store-by-store,
+  while PostgreSQL uses the existing protected service-name backup path.
+- Restore remains an explicit review/drill operation and is never invoked automatically.
+- SMTP, backup and database settings are represented in `.env.example` and `render.yaml`;
+  deployment secrets remain unset and must be configured outside source control.
 
 ### Token key operations
 

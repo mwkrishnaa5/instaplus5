@@ -1,0 +1,95 @@
+{% extends "app_base.html" %}
+{% from "_ui.html" import icon, badge, avatar %}
+{% block page_kicker %}Admin / User Management{% endblock %}
+{% block page_title %}Registration record{% endblock %}
+{% block app_content %}
+<div class="page-head">
+  <div><span class="page-kicker">User #{{ record.id }}</span><h1>{{ record.name }}</h1><p>{{ record.role|title }} registration record</p></div>
+  <div class="actions"><a class="btn btn-ghost" href="/admin/users">← All users</a></div>
+</div>
+
+<div class="grid-main">
+  <section class="panel">
+    <div class="panel-head"><h2>Account</h2><div class="actions">{{ badge(record.account_status or 'ACTIVE') }} {{ badge(record.verification_status or 'PENDING') }}</div></div>
+    <dl class="detail-list">
+      <dt>User ID</dt><dd class="mono">{{ record.id }}</dd>
+      <dt>Name</dt><dd>{{ record.name }}</dd>
+      <dt>Email</dt><dd>{{ record.email or 'Not supplied' }}</dd>
+      <dt>Provider</dt><dd>{{ record.provider or 'email' }}</dd>
+      <dt>Provider account ID</dt><dd class="mono">{{ record.provider_subject or '—' }}</dd>
+      <dt>Phone</dt><dd>{{ record.phone or '—' }}</dd>
+      <dt>Location</dt><dd>{{ ([record.city, record.state, record.country]|reject('equalto','')|list|join(', ')) or '—' }}</dd>
+      <dt>Registered</dt><dd>{{ record.created_at|datetimeformat }}</dd>
+      <dt>Last login</dt><dd>{{ record.last_login_at|datetimeformat if record.last_login_at else '—' }}</dd>
+      <dt>Terms accepted</dt><dd>{{ record.terms_accepted_at|datetimeformat if record.terms_accepted_at else '—' }}</dd>
+      <dt>Privacy accepted</dt><dd>{{ record.privacy_accepted_at|datetimeformat if record.privacy_accepted_at else '—' }}</dd>
+    </dl>
+  </section>
+
+  <aside class="stack">
+    <section class="panel">
+      <div class="panel-head"><h2>Moderation</h2></div>
+      <form method="post" action="/admin/users/{{ record.id }}/action" class="stack">
+        <input type="hidden" name="csrf" value="{{ csrf_token }}">
+        <label class="field"><span>Verification</span><select name="action" class="select"><option value="VERIFY">Approve verification</option><option value="REJECT_VERIFICATION">Reject verification</option><option value="PENDING">Mark pending</option></select></label>
+        <button class="btn btn-primary" type="submit">Update verification</button>
+      </form>
+      <form method="post" action="/admin/users/{{ record.id }}/action" class="stack mt-2">
+        <input type="hidden" name="csrf" value="{{ csrf_token }}">
+        <label class="field"><span>Account status</span><select name="action" class="select"><option value="REACTIVATE">Reactivate</option><option value="SUSPEND">Suspend</option><option value="REJECT">Reject</option></select></label>
+        <button class="btn btn-ghost" type="submit">Update account</button>
+      </form>
+      <form method="post" action="/admin/users/{{ record.id }}/action" class="stack mt-2">
+        <input type="hidden" name="csrf" value="{{ csrf_token }}">
+        <input type="hidden" name="action" value="NOTE">
+        <label class="field"><span>Internal moderation note</span><textarea name="note" rows="3" required></textarea></label>
+        <button class="btn btn-ghost" type="submit">Add note</button>
+      </form>
+    </section>
+  </aside>
+</div>
+
+{% if creator %}
+<section class="panel mt-3">
+  <div class="panel-head"><h2>Creator profile</h2>{{ badge('Complete' if creator.profile_completion else 'Review') }}</div>
+  <dl class="detail-list">
+    <dt>Creator ID</dt><dd class="mono">{{ creator.id }}</dd>
+    <dt>Full name</dt><dd>{{ creator.full_name or creator.display_name }}</dd>
+    <dt>Instagram</dt><dd>{{ creator.ig_username or '—' }}</dd>
+    <dt>Niche</dt><dd>{{ creator.category or '—' }}</dd>
+    <dt>Location</dt><dd>{{ creator.location or '—' }}</dd>
+    <dt>Portfolio</dt><dd>{{ creator.portfolio_url or '—' }}</dd>
+  </dl>
+</section>
+{% endif %}
+
+{% if brand %}
+<section class="panel mt-3">
+  <div class="panel-head"><h2>Brand profile</h2>{{ badge('Complete' if brand.profile_completion else 'Review') }}</div>
+  <dl class="detail-list">
+    <dt>Brand ID</dt><dd class="mono">{{ brand.id }}</dd>
+    <dt>Contact person</dt><dd>{{ brand.contact_name or record.name }}</dd>
+    <dt>Company</dt><dd>{{ brand.brand_name }}</dd>
+    <dt>Website</dt><dd>{{ brand.website or '—' }}</dd>
+    <dt>Industry</dt><dd>{{ brand.category or '—' }}</dd>
+    <dt>Phone</dt><dd>{{ brand.phone or record.phone or '—' }}</dd>
+  </dl>
+</section>
+{% endif %}
+
+<section class="panel mt-3">
+  <div class="panel-head"><h2>Login and registration history</h2></div>
+  <div class="table-wrap"><table class="data-table"><thead><tr><th>When</th><th>Provider</th><th>Result</th><th>Reason</th></tr></thead><tbody>
+  {% for event in history %}
+  <tr><td>{{ event.created_at|datetimeformat }}</td><td>{{ event.provider }}</td><td>{{ 'Success' if event.success else 'Failed' }}</td><td>{{ event.failure_reason or '—' }}</td></tr>
+  {% else %}<tr><td colspan="4">No login history</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+
+<section class="panel mt-3">
+  <div class="panel-head"><h2>Internal notes</h2></div>
+  {% for note in notes %}
+  <div class="list-row"><b>Admin #{{ note.admin_id }}</b><span>{{ note.created_at|datetimeformat }}</span><p>{{ note.note }}</p></div>
+  {% else %}<p class="muted">No moderation notes.</p>{% endfor %}
+</section>
+{% endblock %}

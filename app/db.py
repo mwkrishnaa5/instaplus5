@@ -378,8 +378,10 @@ class Migrations:
     def run(
         self,
         migrations: dict[int, str | tuple[str, Callable[[Any], None]]],
+        legacy_checksums: dict[int, set[str]] | None = None,
     ) -> list[int]:
         ran: list[int] = []
+        legacy_checksums = legacy_checksums or {}
         versions = sorted(migrations)
         if not versions or versions != list(range(1, versions[-1] + 1)):
             raise MigrationError(
@@ -411,7 +413,11 @@ class Migrations:
                     "SELECT checksum FROM db_migrations WHERE component=? AND version=?",
                     (self.component, version),
                 ).fetchone()
-                if row is None or row["checksum"] != checksum:
+                accepted = bool(row and (
+                    row["checksum"] == checksum
+                    or row["checksum"] in legacy_checksums.get(version, set())
+                ))
+                if not accepted:
                     raise MigrationError(
                         f"production migration pending for {self.component}:{version}"
                     )
@@ -432,9 +438,30 @@ class Migrations:
                 ).fetchone()
                 if row is not None:
                     if row["checksum"] != checksum:
-                        raise MigrationError(
-                            f"migration checksum changed for {self.component}:{version}"
-                        )
+                        if row["checksum"] not in legacy_checksums.get(version, set()):
+                            raise MigrationError(
+                                f"migration checksum changed for {self.component}:{version}"
+                            )
+                        try:
+                            with atomic(self.conn, immediate=True):
+                                migration_value = migration
+                                if isinstance(migration_value, tuple):
+                                    migration_value[1](self.conn)
+                                else:
+                                    for statement in [
+                                        s.strip() for s in migration_value.split(";") if s.strip()
+                                    ]:
+                                        self.conn.execute(statement)
+                                self.conn.execute(
+                                    "UPDATE db_migrations SET checksum=?, applied_at=?"
+                                    " WHERE component=? AND version=?",
+                                    (checksum, int(time.time()), self.component, version),
+                                )
+                        except Exception:  # noqa: BLE001 - sanitize migration failure details
+                            raise MigrationError(
+                                f"migration failed for {self.component}:{version}"
+                            ) from None
+                        ran.append(version)
                     continue
                 try:
                     with atomic(self.conn, immediate=True):

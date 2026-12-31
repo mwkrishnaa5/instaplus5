@@ -6,7 +6,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .db import Migrations, atomic, connect, integrity_error_types, is_postgres
+from .db import (
+    Migrations,
+    atomic,
+    connect,
+    ensure_column,
+    integrity_error_types,
+    is_postgres,
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS creator_profiles (
@@ -127,6 +134,40 @@ PAYMENT_KINDS = ("advance", "balance", "refund")
 PAYMENT_STATES = ("PENDING", "ADVANCE_PAID", "PARTIALLY_PAID", "PAID", "CANCELLED", "REFUNDED")
 
 
+def _upgrade_profile_registration_v2(conn: Any) -> None:
+    for name, ddl in (
+        ("phone", "TEXT"),
+        ("country", "TEXT"),
+        ("state", "TEXT"),
+        ("city", "TEXT"),
+        ("profile_picture_url", "TEXT"),
+        ("verification_status", "TEXT"),
+        ("account_status", "TEXT"),
+        ("profile_completion", "INTEGER"),
+    ):
+        ensure_column(conn, "creator_profiles", name, ddl, commit=False)
+        ensure_column(conn, "brand_profiles", name, ddl, commit=False)
+    ensure_column(conn, "creator_profiles", "full_name", "TEXT", commit=False)
+    ensure_column(conn, "brand_profiles", "contact_name", "TEXT", commit=False)
+    ensure_column(conn, "brand_profiles", "logo_url", "TEXT", commit=False)
+    conn.execute(
+        "UPDATE creator_profiles SET verification_status='PENDING'"
+        " WHERE verification_status IS NULL OR verification_status=''"
+    )
+    conn.execute(
+        "UPDATE brand_profiles SET verification_status='PENDING'"
+        " WHERE verification_status IS NULL OR verification_status=''"
+    )
+    conn.execute(
+        "UPDATE creator_profiles SET account_status='ACTIVE'"
+        " WHERE account_status IS NULL OR account_status=''"
+    )
+    conn.execute(
+        "UPDATE brand_profiles SET account_status='ACTIVE'"
+        " WHERE account_status IS NULL OR account_status=''"
+    )
+
+
 def _row(row: Any | None) -> dict[str, Any] | None:
     return dict(row) if row is not None else None
 
@@ -140,7 +181,10 @@ class MarketStore:
         schema = SCHEMA if is_postgres() else SCHEMA.replace(
             " REFERENCES users(id) ON DELETE CASCADE", ""
         )
-        Migrations(self._db, "market").run({1: schema})
+        Migrations(self._db, "market").run({
+            1: schema,
+            2: ("profile_registration_fields_v2", _upgrade_profile_registration_v2),
+        })
 
     def creator_by_user(self, user_id: int) -> dict[str, Any] | None:
         return _row(self._db.execute(
@@ -178,6 +222,20 @@ class MarketStore:
                  values["location"], values["followers"], values["engagement_rate"],
                  values["bio"], values["portfolio_url"], values["source_label"], now, now),
             )
+            profile_updates = {
+                "full_name": fields.get("full_name", "").strip(),
+                "phone": fields.get("phone", "").strip(),
+                "country": fields.get("country", "").strip(),
+                "state": fields.get("state", "").strip(),
+                "city": fields.get("city", "").strip(),
+                "profile_picture_url": fields.get("profile_picture_url", "").strip(),
+            }
+            columns = ", ".join(f"{key}=?" for key in profile_updates)
+            if columns:
+                self._db.execute(
+                    f"UPDATE creator_profiles SET {columns}, updated_at=? WHERE user_id=?",
+                    (*profile_updates.values(), now, user_id),
+                )
             self._db.commit()
         return self.creator_by_user(user_id)  # type: ignore[return-value]
 
@@ -189,6 +247,40 @@ class MarketStore:
         return _row(self._db.execute(
             "SELECT * FROM brand_profiles WHERE id=?", (brand_id,)).fetchone())
 
+    def admin_creators(self, limit: int = 100) -> list[dict[str, Any]]:
+        rows = self._db.execute(
+            "SELECT cp.* FROM creator_profiles cp ORDER BY cp.id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        records = []
+        for row in rows:
+            record = dict(row)
+            fields = (
+                record.get("display_name"), record.get("ig_username"),
+                record.get("category"), record.get("location"),
+                record.get("email"), record.get("country"),
+            )
+            record["profile_completion"] = sum(bool(value) for value in fields) * 100 // len(fields)
+            records.append(record)
+        return records
+
+    def admin_brands(self, limit: int = 100) -> list[dict[str, Any]]:
+        rows = self._db.execute(
+            "SELECT bp.* FROM brand_profiles bp ORDER BY bp.id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        records = []
+        for row in rows:
+            record = dict(row)
+            fields = (
+                record.get("brand_name"), record.get("website"),
+                record.get("category"), record.get("email"),
+                record.get("phone"), record.get("country"),
+            )
+            record["profile_completion"] = sum(bool(value) for value in fields) * 100 // len(fields)
+            records.append(record)
+        return records
+
     def upsert_brand(self, user_id: int, **fields: Any) -> dict[str, Any]:
         with self._lock:
             self._db.execute(
@@ -199,6 +291,19 @@ class MarketStore:
                 (user_id, fields["brand_name"].strip(), fields.get("website", "").strip(),
                  fields.get("category", "").strip(), fields.get("about", "").strip(),
                  int(time.time())),
+            )
+            profile_updates = {
+                "contact_name": fields.get("contact_name", "").strip(),
+                "phone": fields.get("phone", "").strip(),
+                "country": fields.get("country", "").strip(),
+                "state": fields.get("state", "").strip(),
+                "city": fields.get("city", "").strip(),
+                "logo_url": fields.get("logo_url", "").strip(),
+            }
+            columns = ", ".join(f"{key}=?" for key in profile_updates)
+            self._db.execute(
+                f"UPDATE brand_profiles SET {columns} WHERE user_id=?",
+                (*profile_updates.values(), user_id),
             )
             self._db.commit()
         return self.brand_by_user(user_id)  # type: ignore[return-value]
@@ -226,6 +331,26 @@ class MarketStore:
         }.get(sort, "followers DESC")
         sql += f" ORDER BY {order} LIMIT 60"
         return [dict(r) for r in self._db.execute(sql, args).fetchall()]
+
+    def search_brands(self, category: str = "", location: str = "", q: str = "",
+                      sort: str = "recent") -> list[dict[str, Any]]:
+        sql = "SELECT * FROM brand_profiles WHERE 1=1"
+        args: list[Any] = []
+        if category:
+            sql += " AND category=?"; args.append(category)
+        if location:
+            sql += " AND (country LIKE ? OR state LIKE ? OR city LIKE ?)"
+            args += [f"%{location}%", f"%{location}%", f"%{location}%"]
+        if q:
+            sql += " AND (brand_name LIKE ? OR about LIKE ? OR website LIKE ?)"
+            args += [f"%{q}%", f"%{q}%", f"%{q}%"]
+        order = "created_at DESC" if sort == "recent" else "brand_name COLLATE NOCASE ASC"
+        sql += f" ORDER BY {order} LIMIT 60"
+        return [dict(r) for r in self._db.execute(sql, args).fetchall()]
+
+    def brand_categories(self) -> list[str]:
+        return [r["category"] for r in self._db.execute(
+            "SELECT DISTINCT category FROM brand_profiles WHERE category<>'' ORDER BY category").fetchall()]
 
     def categories(self) -> list[str]:
         return [r["category"] for r in self._db.execute(
@@ -370,6 +495,14 @@ class MarketStore:
     def deliverables(self, collab_id: int) -> list[dict[str, Any]]:
         return [dict(r) for r in self._db.execute(
             "SELECT * FROM deliverables WHERE collaboration_id=? ORDER BY id", (collab_id,)).fetchall()]
+
+    def deliverable(self, deliverable_id: int) -> dict[str, Any] | None:
+        return _row(self._db.execute(
+            "SELECT d.*, co.campaign_id, c.brand_id FROM deliverables d "
+            "JOIN collaborations co ON co.id=d.collaboration_id "
+            "JOIN campaigns c ON c.id=co.campaign_id WHERE d.id=?",
+            (deliverable_id,),
+        ).fetchone())
 
     def approve_deliverable(self, deliverable_id: int) -> None:
         with self._lock:

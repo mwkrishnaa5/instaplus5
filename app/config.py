@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -51,6 +52,9 @@ def _as_float(value: str | None, default: float) -> float:
 @dataclass(frozen=True)
 class Settings:
     provider: str
+    adsense_client: str
+    adsense_publisher_id: str
+    adsense_ads_txt: str
     ig_access_token: str
     ig_business_account_id: str
     ig_api_version: str
@@ -73,6 +77,7 @@ class Settings:
     meta_app_id: str
     meta_app_secret: str
     meta_redirect_uri: str
+    meta_login_config_id: str
     meta_token_encryption_key: str
     meta_graph_version: str
     third_party_url: str
@@ -84,6 +89,12 @@ class Settings:
     base_url: str
     data_dir: str
     contact_email: str
+    smtp_host: str
+    smtp_port: int
+    smtp_username: str
+    smtp_password: str
+    smtp_from: str
+    smtp_tls: bool
 
     @property
     def graph_configured(self) -> bool:
@@ -115,11 +126,42 @@ class Settings:
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 
+def is_valid_adsense_client(client: str) -> bool:
+    return bool(re.fullmatch(r"ca-pub-\d{16}", client))
+
+
+def _adsense_client() -> str:
+    client = (
+        os.getenv("ADSENSE_CLIENT")
+        or os.getenv("GOOGLE_ADSENSE_CLIENT")
+        or ""
+    ).strip()
+    return client if is_valid_adsense_client(client) else ""
+
+
+def normalize_adsense_publisher_id(value: str) -> str:
+    value = value.strip()
+    match = re.fullmatch(r"(?:ca-pub-|pub-)?(\d{16})", value)
+    if not match:
+        return ""
+    return f"pub-{match.group(1)}"
+
+
+def _adsense_publisher_id() -> str:
+    value = os.getenv("ADSENSE_PUBLISHER_ID", "").strip()
+    if value:
+        return normalize_adsense_publisher_id(value)
+    return normalize_adsense_publisher_id(_adsense_client())
+
+
 @lru_cache
 def get_settings() -> Settings:
     base_url = os.getenv("BASE_URL", "https://instastorygo.com").rstrip("/")
     return Settings(
         provider=os.getenv("PROVIDER", "auto").strip().lower() or "auto",
+        adsense_client=_adsense_client(),
+        adsense_publisher_id=_adsense_publisher_id(),
+        adsense_ads_txt=os.getenv("ADSENSE_ADS_TXT", "").strip(),
         ig_access_token=os.getenv("IG_ACCESS_TOKEN", "").strip(),
         ig_business_account_id=os.getenv("IG_BUSINESS_ACCOUNT_ID", "").strip(),
         ig_api_version=os.getenv("IG_API_VERSION", "v21.0").strip(),
@@ -152,6 +194,7 @@ def get_settings() -> Settings:
         meta_app_id=os.getenv("META_APP_ID", "").strip(),
         meta_app_secret=os.getenv("META_APP_SECRET", "").strip(),
         meta_redirect_uri=os.getenv("META_REDIRECT_URI", "").strip(),
+        meta_login_config_id=os.getenv("META_LOGIN_CONFIG_ID", "").strip(),
         meta_token_encryption_key=os.getenv(
             "META_TOKEN_ENCRYPTION_KEY",
             os.getenv("TOKEN_ENCRYPTION_KEY", ""),
@@ -170,4 +213,10 @@ def get_settings() -> Settings:
         base_url=base_url,
         data_dir=os.getenv("DATA_DIR", "data"),
         contact_email=os.getenv("CONTACT_EMAIL", "").strip(),
+        smtp_host=os.getenv("SMTP_HOST", "").strip(),
+        smtp_port=_as_int(os.getenv("SMTP_PORT"), 587),
+        smtp_username=os.getenv("SMTP_USERNAME", "").strip(),
+        smtp_password=os.getenv("SMTP_PASSWORD", "").strip(),
+        smtp_from=os.getenv("SMTP_FROM", "").strip(),
+        smtp_tls=os.getenv("SMTP_TLS", "true").lower() in ("1", "true", "yes"),
     )

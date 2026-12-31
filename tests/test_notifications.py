@@ -134,20 +134,20 @@ class NotificationHttpTests(unittest.TestCase):
         client = self.login("page-a@example.com")
         page = client.get("/app/notifications").text
         self.assertIn("Renew soon", page)
-        entry = [e for e in webapp.notifications.list("creator", self.creator["id"], 50)
-                 if e["title"] == "Renew soon"][0]
+        entry = next(e for e in webapp.notifications.list("creator", self.creator["id"], 50)
+                     if e["title"] == "Renew soon")
         token = csrf(page)
         client.post(f"/app/notifications/{entry['id']}/read", data={"csrf": token},
                     follow_redirects=False)
-        refreshed = [e for e in webapp.notifications.list("creator", self.creator["id"], 50)
-                     if e["id"] == entry["id"]][0]
+        refreshed = next(e for e in webapp.notifications.list("creator", self.creator["id"], 50)
+                         if e["id"] == entry["id"])
         self.assertIsNotNone(refreshed["read_at"])
 
     def test_cross_tenant_mark_read_is_refused(self):
         webapp.notifications.add("creator", self.creator["id"], "renewal", "Private note",
                                  "", "", f"cross:{time.time()}")
-        entry = [e for e in webapp.notifications.list("creator", self.creator["id"], 50)
-                 if e["title"] == "Private note"][0]
+        entry = next(e for e in webapp.notifications.list("creator", self.creator["id"], 50)
+                     if e["title"] == "Private note")
         client = self.login("page-b@example.com")
         token = csrf(client.get("/app/notifications").text)
         client.post(f"/app/notifications/{entry['id']}/read", data={"csrf": token},
@@ -158,10 +158,10 @@ class NotificationHttpTests(unittest.TestCase):
     def test_missing_csrf_does_not_mark_read(self):
         webapp.notifications.add("creator", self.creator["id"], "renewal", "No csrf",
                                  "", "", f"nocsrf:{time.time()}")
-        entry = [e for e in webapp.notifications.list("creator", self.creator["id"], 50)
-                 if e["title"] == "No csrf"][0]
+        entry = next(e for e in webapp.notifications.list("creator", self.creator["id"], 50)
+                     if e["title"] == "No csrf")
         client = self.login("page-a@example.com")
         client.post(f"/app/notifications/{entry['id']}/read", data={}, follow_redirects=False)
-        refreshed = [e for e in webapp.notifications.list("creator", self.creator["id"], 50)
-                     if e["id"] == entry["id"]][0]
+        refreshed = next(e for e in webapp.notifications.list("creator", self.creator["id"], 50)
+                         if e["id"] == entry["id"])
         self.assertIsNone(refreshed["read_at"])

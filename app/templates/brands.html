@@ -1,0 +1,48 @@
+{% extends "app_base.html" %}
+{% from "_ui.html" import icon, badge, empty %}
+{% block page_kicker %}Discovery{% endblock %}
+{% block page_title %}Brand discovery{% endblock %}
+{% block app_content %}
+<div class="page-head">
+  <div>
+    <span class="page-kicker">Discovery</span>
+    <h1>Find brands working in your niche</h1>
+    <p>{{ brands|length }} registered brand{{ '' if brands|length == 1 else 's' }} match the current filters.</p>
+  </div>
+</div>
+
+<form class="filter-bar" method="get" action="/app/brands">
+  <label class="field"><span>Search</span><input name="q" value="{{ filters.q|default('') }}" placeholder="Brand, website or description"></label>
+  <label class="field"><span>Category</span>
+    <select name="category"><option value="">Any category</option>{% for category in categories %}<option value="{{ category }}" {% if filters.category == category %}selected{% endif %}>{{ category }}</option>{% endfor %}</select>
+  </label>
+  <label class="field"><span>Location</span><input name="location" value="{{ filters.location|default('') }}" placeholder="City, state or country"></label>
+  <label class="field"><span>Sort by</span>
+    <select name="sort"><option value="recent" {% if filters.sort != 'name' %}selected{% endif %}>Recently added</option><option value="name" {% if filters.sort == 'name' %}selected{% endif %}>Name</option></select>
+  </label>
+  <button class="btn btn-primary" type="submit">{{ icon('filter', 15) }} Apply</button>
+</form>
+
+{% if brands %}
+<section class="panel panel-flush mt-2">
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Brand</th><th>Category</th><th>Location</th><th>Website</th><th></th></tr></thead>
+      <tbody>
+      {% for brand in brands %}
+      <tr>
+        <td><div class="cell-main"><div><b><a href="/app/brands/{{ brand.id }}">{{ brand.brand_name }}</a></b><span>{{ brand.contact_name or 'Registered brand' }}</span></div></div></td>
+        <td><span class="badge badge-violet badge-plain">{{ brand.category or 'Not set' }}</span></td>
+        <td class="muted">{{ brand.city or brand.state or brand.country or '—' }}</td>
+        <td>{% if brand.website %}<a href="{{ brand.website }}" target="_blank" rel="noopener nofollow">Website</a>{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td><a class="btn btn-ghost btn-sm" href="/app/brands/{{ brand.id }}">View</a></td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% else %}
+<section class="panel mt-2">{{ empty('No brands match these filters', 'Try a broader category or location.', 'building', '/app/brands', 'Clear filters') }}</section>
+{% endif %}
+{% endblock %}

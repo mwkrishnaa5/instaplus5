@@ -79,7 +79,7 @@ class Tools:
         if self.owner_type != "brand":
             return []
         from .matching import match_creators
-        brand = self.market.brand_by_user(self.owner_id)
+        brand = self.market.brand(self.owner_id)
         if brand is None:
             return []
         return match_creators(self.market, self.evidence, brand, limit=limit)
@@ -245,7 +245,7 @@ class LLM:
                     json=payload,
                     timeout=self.timeout,
                 )
-            except Exception as exc:
+            except httpx.HTTPError as exc:
                 self.last_error = f"transport error: {type(exc).__name__}: {exc}"
                 if attempt < self.attempts:
                     time.sleep(min(2 ** (attempt - 1), 4))
@@ -267,7 +267,7 @@ class LLM:
             try:
                 body = response.json()
                 content = body["choices"][0]["message"]["content"]
-            except Exception:
+            except (IndexError, KeyError, TypeError, ValueError):
                 self.last_error = "malformed provider response"
                 return None
             text = (content or "").strip()

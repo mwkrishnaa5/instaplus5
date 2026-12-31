@@ -257,6 +257,9 @@ timestamp, verification status, profile URL and status.
 | `RATE_LIMIT_PER_MINUTE` | `60` | Per-IP limit on search/profile |
 | `REQUEST_TIMEOUT` | `15` | Upstream timeout in seconds |
 | `BASE_URL` | `https://instastorygo.com` | Canonical URLs, OAuth redirect and cookies; localhost is for local development only |
+| `ADSENSE_CLIENT` | empty | Valid Google AdSense publisher ID (`ca-pub-` followed by 16 digits); enables the AdSense loader and generated `/ads.txt` |
+| `ADSENSE_PUBLISHER_ID` | empty | AdSense publisher ID (`pub-` or `ca-pub-` followed by 16 digits); generated `/ads.txt` record |
+| `ADSENSE_ADS_TXT` | empty | Optional complete `/ads.txt` content when additional seller records are required |
 | `DATA_DIR` | `data` | Cache, audit log and token database |
 | `DATABASE_URL` | empty | PostgreSQL URL; SQLite files are used when empty |
 | `TOKEN_ENCRYPTION_KEY` | empty | Fernet key for Instagram tokens; connect is refused without it |
@@ -269,8 +272,14 @@ timestamp, verification status, profile URL and status.
 | `RAZORPAY_WEBHOOK_SECRET` | empty | Webhook signature verification |
 | `RAZORPAY_PLAN_IDS` | empty | JSON map of plan name to Razorpay plan id for mandates, e.g. `{"creator_pro":"plan_..."}` |
 | `RAZORPAY_BASE_URL` | `https://api.razorpay.com/v1` | Override for sandbox or a stub server |
+| `SMTP_HOST` / `SMTP_PORT` | empty / `587` | Optional SMTP delivery for verification and password-reset email |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | empty | Optional SMTP authentication |
+| `SMTP_FROM` / `SMTP_TLS` | empty / `true` | Sender address and STARTTLS setting |
 | `ISG_SCHEDULER` | `1` | Daily sync, competitor refresh and expiry jobs |
 | `ISG_JOB_INTERVAL` | `300` | Scheduler poll interval in seconds |
+| `ISG_BACKUP_CONFIRMATION` | empty | Set to `1` to opt in to the daily encrypted backup job |
+| `ISG_BACKUP_DIR` / `ISG_BACKUP_AGE_RECIPIENT` | empty | Backup output directory and age recipient |
+| `ISG_BACKUP_PG_SERVICE` | empty | Protected libpq service name for PostgreSQL scheduled backups |
 | `ISG_RUN_LIVE_TESTS` | empty | Set to `1` to allow live network tests |
 
 ## Quick start

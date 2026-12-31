@@ -31,7 +31,7 @@
     key: "{{ key_id }}",
     subscription_id: "{{ subscription_id }}",
     name: "InstaStoryGo",
-    description: "{{ plan_name }} monthly subscription",
+    description: "{{ plan_name }} {{ 'annual' if plan_name.endswith('_annual') else 'monthly' }} subscription",
     handler: function () {
       document.getElementById("status").textContent =
         "Payment submitted. Waiting for Razorpay confirmation; refresh the plan page shortly.";

@@ -1,12 +1,39 @@
 from __future__ import annotations
 
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 
 from app import webapp
 from app.billing import SubscriptionStore
+from app.jobs import Scheduler
+
+
+class SchedulerWakeTests(unittest.TestCase):
+    def test_wake_runs_new_jobs_without_waiting_for_interval(self):
+        runs = []
+        ran_twice = threading.Event()
+
+        class FakeJobs:
+            def run_pending(self, handler):
+                runs.append(time.monotonic())
+                if len(runs) >= 2:
+                    ran_twice.set()
+
+        scheduler = Scheduler(FakeJobs(), lambda job: None, interval=60)
+        scheduler.start()
+        try:
+            deadline = time.monotonic() + 2
+            while not runs and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(runs, "scheduler did not perform its initial poll")
+            scheduler.wake()
+            self.assertTrue(ran_twice.wait(2), "wake did not trigger an immediate queue poll")
+            self.assertLess(runs[1] - runs[0], 2)
+        finally:
+            scheduler.stop()
 
 
 class SchedulingTests(unittest.TestCase):
@@ -73,7 +100,7 @@ class SchedulingTests(unittest.TestCase):
                             {"brand_id": brand["id"]})
         processed = webapp.jobs.run_pending(webapp.run_job, limit=5)
         self.assertGreaterEqual(processed, 1)
-        job = [j for j in webapp.jobs.recent(20)
-               if j["dedupe_key"] == f"manual:{brand['id']}"][0]
+        job = next(j for j in webapp.jobs.recent(20)
+                   if j["dedupe_key"] == f"manual:{brand['id']}")
         self.assertEqual(job["status"], "PENDING")
         self.assertIn("no connected brand account", job["last_error"])

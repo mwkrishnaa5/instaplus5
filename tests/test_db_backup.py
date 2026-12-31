@@ -7,7 +7,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts.db_backup import create_sqlite_backup, sqlite_snapshot
+from scripts.db_backup import (
+    create_directory_backups,
+    create_sqlite_backup,
+    sqlite_snapshot,
+)
 
 
 class SQLiteBackupTests(unittest.TestCase):
@@ -72,6 +76,33 @@ class SQLiteBackupTests(unittest.TestCase):
                 sqlite_snapshot(source, destination)
 
             self.assertEqual(destination.read_bytes(), b"existing")
+
+    def test_directory_backup_excludes_cache_and_creates_per_store_artifacts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            destination_dir = Path(tmp) / "backups"
+            data_dir.mkdir()
+            for name in ("accounts.db", "billing.db", "cache.db"):
+                with sqlite3.connect(data_dir / name) as connection:
+                    connection.execute("CREATE TABLE sample (id INTEGER PRIMARY KEY)")
+                    connection.execute("INSERT INTO sample DEFAULT VALUES")
+
+            def fake_age(args, **kwargs):
+                output = Path(args[args.index("--output") + 1])
+                output.write_bytes(b"encrypted")
+
+            with (
+                patch("scripts.db_backup.shutil.which", return_value="/usr/bin/age"),
+                patch("scripts.db_backup.subprocess.run", side_effect=fake_age),
+            ):
+                results = create_directory_backups(
+                    data_dir, destination_dir, "age-test-recipient"
+                )
+
+            self.assertEqual(set(results), {"accounts.db", "billing.db"})
+            self.assertEqual(results["accounts.db"], {"sample": 1})
+            artifacts = list(destination_dir.glob("*.age"))
+            self.assertEqual(len(artifacts), 2)
 
 
 if __name__ == "__main__":

@@ -111,7 +111,8 @@ class PaymentHTTPTests(unittest.TestCase):
         token = re.search(r'name="csrf" value="([^"]+)"',
                           client.get(f"/signup?role={role}").text).group(1)
         client.post("/signup", data={"name": email, "email": email, "password": "password123",
-                                     "role": role, "csrf": token}, follow_redirects=False)
+                                     "role": role, "terms": "1", "privacy": "1",
+                                     "csrf": token}, follow_redirects=False)
         return client
 
     def _profile(self, client, username):

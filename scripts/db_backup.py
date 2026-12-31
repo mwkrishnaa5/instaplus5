@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -145,6 +146,22 @@ def create_postgres_backup(
         _encrypt_age(plaintext, encrypted, recipient)
         _publish(encrypted, destination)
     _write_manifest(destination, f"postgres-service:{service}", counts)
+
+
+def create_directory_backups(
+    data_dir: Path, destination_dir: Path, recipient: str
+) -> dict[str, dict[str, int]]:
+    if not data_dir.is_dir():
+        raise FileNotFoundError("backup source directory does not exist")
+    destination_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    results: dict[str, dict[str, int]] = {}
+    for source in sorted(data_dir.glob("*.db")):
+        if source.name == "cache.db":
+            continue
+        destination = destination_dir / f"{source.stem}-{stamp}.age"
+        results[source.name] = create_sqlite_backup(source, destination, recipient)
+    return results
 
 
 def main() -> int:

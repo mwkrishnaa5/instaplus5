@@ -7,15 +7,14 @@ manual settings beyond secrets.
 ## What the free plan gives you
 
 - One Docker web service, 512 MB RAM, 0.1 CPU
-- Sleeps after 15 minutes without traffic; the first request afterwards takes
-  roughly 50 seconds
-- **No persistent disk.** `/tmp` survives only for the life of the instance, so
-  the audit table, cache and any OAuth tokens stored on disk are lost on every
-  deploy, restart or wake-from-sleep
-- 750 instance hours per month, enough for a single always-warm service
+- Sleeps after 15 minutes without traffic
+- **No persistent application disk.** Render's `/tmp` storage is ephemeral.
+- Managed PostgreSQL is not provisioned by this repository's blueprint.
 
-Because the disk is ephemeral, keep the Instagram connection in an environment
-variable (`IG_UNIFIED_ACCESS_TOKEN`) rather than relying on the token store.
+Production data must use a separately approved managed PostgreSQL
+`DATABASE_URL`. The application refuses SQLite fallback and startup when a
+PostgreSQL URL is missing or invalid in production. Do not treat `/tmp/data`
+or an environment-only token as persistent database recovery.
 
 ## Blueprint deploy
 
@@ -30,7 +29,7 @@ variable (`IG_UNIFIED_ACCESS_TOKEN`) rather than relying on the token store.
 ## Manual Docker deploy
 
 - New → Web Service → Docker, repository root as context, no build command
-- Health check path: `/api/health`
+- Health check path: `/api/ready`
 - Environment variables below
 
 ## Environment variables
@@ -38,7 +37,9 @@ variable (`IG_UNIFIED_ACCESS_TOKEN`) rather than relying on the token store.
 | Variable | Required | Notes |
 | --- | --- | --- |
 | `BASE_URL` | yes | Public origin, no trailing slash. Used for canonical links and OAuth redirects. |
+| `ADSENSE_PUBLISHER_ID` | no | Publisher ID for `/ads.txt`; set manually after AdSense approval. |
 | `DATA_DIR` | yes | `/tmp/data` on Render. Any writable path works. |
+| `DATABASE_URL` | yes in production | Approved managed PostgreSQL URL from a secret environment variable. |
 | `OAUTH_SETUP_KEY` | recommended | Protects the credential setup endpoints. |
 | `PROVIDER` | no | `auto` (default), `dual`, `unified_login`, `graph`, `thirdparty`. |
 | `IG_UNIFIED_ACCESS_TOKEN` | one provider | Unified Login token, survives restarts. |
@@ -56,12 +57,12 @@ the blueprint's prompt.
 ## Verify after deploy
 
 ```bash
-curl -s https://<service>.onrender.com/api/health
+curl -s https://<service>.onrender.com/api/ready
 curl -s -o /dev/null -w '%{http_code}\n' https://<service>.onrender.com/en/
 ```
 
-`/api/health` should report `"ok": true` and the provider state. A `502` from
-Render usually means the container is still booting after sleep; retry once.
+`/api/ready` must return `"ok": true` with HTTP 200. `/api/health` remains
+informational and must not be used as the deployment readiness gate.
 
 ## Known limits on this plan
 

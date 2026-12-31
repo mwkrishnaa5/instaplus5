@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -385,13 +386,6 @@ class AppTestCase(unittest.TestCase):
                     response.text,
                 )
                 self.assertNotIn("localhost", response.text)
-                self.assertEqual(
-                    response.text.count(
-                        "pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"
-                    ),
-                    1,
-                )
-
                 for alternate in language_codes:
                     self.assertIn(
                         f'<link rel="alternate" hreflang="{alternate}" '
@@ -413,18 +407,76 @@ class AppTestCase(unittest.TestCase):
                     organization["logo"], f"{base_url}/static/img/favicon.svg"
                 )
 
-    def test_ads_txt_routes_are_plain_text_and_skip_profile_lookup(self) -> None:
-        expected = "google.com, pub-6014577812389834, DIRECT, f08c47fec0942fa0"
-        with patch.object(main, "get_profile", new_callable=AsyncMock) as lookup:
-            for path in ("/ads.txt", "/ads.txt/"):
-                with self.subTest(path=path):
-                    response = self.client.get(path, follow_redirects=False)
-                    self.assertEqual(response.status_code, 200)
-                    self.assertEqual(
-                        response.headers["content-type"], "text/plain; charset=utf-8"
-                    )
-                    self.assertEqual(response.text, expected)
+    def test_ads_txt_is_plain_text_and_bypasses_profile_lookup(self) -> None:
+        expected = "google.com, pub-1234567890123456, DIRECT, f08c47fec0942fa0\n"
+        with patch.object(
+            main,
+            "settings",
+            replace(
+                main.settings,
+                adsense_client="ca-pub-1234567890123456",
+                adsense_publisher_id="pub-1234567890123456",
+                adsense_ads_txt="",
+            ),
+        ):
+            with patch.object(main, "get_profile", new_callable=AsyncMock) as lookup:
+                responses = [
+                    self.client.get(path, follow_redirects=False)
+                    for path in ("/ads.txt", "/ads.txt/")
+                ]
+            page = self.client.get("/en/")
+        for response in responses:
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers["content-type"], "text/plain; charset=utf-8")
+            self.assertEqual(response.text, expected)
         lookup.assert_not_awaited()
+        self.assertIn(
+            "adsbygoogle.js?client=ca-pub-1234567890123456",
+            page.text,
+        )
+
+    def test_ads_txt_appends_optional_additional_sellers(self) -> None:
+        with patch.object(
+            main,
+            "settings",
+            replace(
+                main.settings,
+                adsense_publisher_id="pub-1234567890123456",
+                adsense_ads_txt="example.com, pub-1234567890123456, DIRECT, seller-account",
+            ),
+        ):
+            response = self.client.get("/ads.txt")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.text,
+            "google.com, pub-1234567890123456, DIRECT, f08c47fec0942fa0\n"
+            "example.com, pub-1234567890123456, DIRECT, seller-account\n",
+        )
+
+    def test_ads_txt_is_missing_configuration_clearly(self) -> None:
+        for publisher in ("", "pub-123", "not-a-publisher"):
+            with self.subTest(publisher=publisher), patch.object(
+                main,
+                "settings",
+                replace(
+                    main.settings,
+                    adsense_client="",
+                    adsense_publisher_id=publisher,
+                    adsense_ads_txt="",
+                ),
+            ):
+                page = self.client.get("/en/")
+                ads_txt = self.client.get("/ads.txt")
+                self.assertNotIn("adsbygoogle.js", page.text)
+                self.assertEqual(ads_txt.status_code, 503)
+                self.assertEqual(
+                    ads_txt.headers["content-type"],
+                    "text/plain; charset=utf-8",
+                )
+                self.assertEqual(
+                    ads_txt.text,
+                    "ADSENSE_PUBLISHER_ID is not configured.\n",
+                )
 
     def test_info_pages_render(self) -> None:
         for slug in ("about", "contact", "privacy", "terms", "data-deletion"):
@@ -456,7 +508,10 @@ class AppTestCase(unittest.TestCase):
         self.assertIn(
             'href="mailto:dvskwork@gmail.com"', response.text
         )
-        self.assertIn("does not automatically delete data", response.text)
+        self.assertIn(
+            "does not claim that sending an email automatically deletes data",
+            response.text,
+        )
 
     def test_trust_page(self) -> None:
         response = self.client.get("/trust/")

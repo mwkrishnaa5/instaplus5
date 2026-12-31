@@ -9,6 +9,8 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -23,7 +25,7 @@ class MandateStub(BaseHTTPRequestHandler):
     create_calls = 0
     cancel_calls = 0
     counter = 0
-    last_payload: dict = {}
+    last_payload: ClassVar[dict] = {}
 
     def log_message(self, *args):
         pass
@@ -78,7 +80,10 @@ class MandateTests(unittest.TestCase):
         os.environ.update({"RAZORPAY_KEY_ID": KEY_ID, "RAZORPAY_KEY_SECRET": KEY_SECRET,
                            "RAZORPAY_WEBHOOK_SECRET": HOOK_SECRET,
                            "RAZORPAY_BASE_URL": cls.base,
-                           "RAZORPAY_PLAN_IDS": json.dumps({"creator_pro": "plan_stub"})})
+                           "RAZORPAY_PLAN_IDS": json.dumps({
+                               "creator_pro": "plan_stub",
+                               "creator_pro_annual": "plan_annual_stub",
+                           })})
         webapp.init(Path(cls.tmp.name))
 
     @classmethod
@@ -164,7 +169,7 @@ class MandateTests(unittest.TestCase):
 
     def test_creation_does_not_activate_plan(self):
         creator, client = self.creator("m-create@example.com", "mcreate")
-        page, subscription_id = self.create_mandate(client)
+        _page, subscription_id = self.create_mandate(client)
         self.assertTrue(subscription_id)
         mandate = webapp.billing.mandate("creator", creator["id"])
         self.assertEqual(mandate["status"], "CREATED")
@@ -172,6 +177,20 @@ class MandateTests(unittest.TestCase):
         self.assertEqual(webapp.billing.entitlement("creator", creator["id"])["plan"],
                          "creator_free")
         self.assertEqual(MandateStub.last_payload.get("total_count"), 12)
+
+    def test_annual_mandate_is_created_for_one_year_cycle(self):
+        creator, client = self.creator("m-annual@example.com", "mannual")
+        token = csrf(client.get("/app/subscription").text)
+        page = client.post(
+            "/app/subscription/mandate",
+            data={"plan": "creator_pro_annual", "csrf": token},
+        )
+        self.assertEqual(page.status_code, 200)
+        mandate = webapp.billing.mandate("creator", creator["id"])
+        self.assertIsNotNone(mandate)
+        self.assertEqual(mandate["plan"], "creator_pro_annual")
+        self.assertEqual(mandate["total_count"], 1)
+        self.assertEqual(MandateStub.last_payload.get("total_count"), 1)
 
     def test_second_mandate_is_refused(self):
         creator, client = self.creator("m-dupe@example.com", "mdupe")
@@ -221,6 +240,44 @@ class MandateTests(unittest.TestCase):
         notes = [n for n in webapp.notifications.list("creator", creator["id"], 50)
                  if n["kind"] == "subscription"]
         self.assertEqual(len(notes), 1)
+
+    def test_stale_processing_lease_is_reclaimed_and_retriable(self):
+        event_id = "evt_stale_processing"
+        now = int(time.time())
+        self.assertTrue(webapp.billing.claim_event(event_id, now=now))
+        self.assertFalse(webapp.billing.claim_event(event_id, now=now + 100))
+        self.assertTrue(webapp.billing.claim_event(
+            event_id, lease_seconds=900, now=now + 901
+        ))
+
+        reclaim_id = "evt_reclaim_processing"
+        self.assertTrue(webapp.billing.claim_event(reclaim_id, now=now))
+        reclaimed = webapp.billing.reclaim_stale_events(
+            lease_seconds=900, now=now + 901
+        )
+        self.assertGreaterEqual(reclaimed, 1)
+        self.assertTrue(webapp.billing.claim_event(
+            reclaim_id, lease_seconds=900, now=now + 902
+        ))
+
+    def test_failed_activation_can_be_retried(self):
+        creator, client = self.creator("m-retry@example.com", "mretry")
+        _, subscription_id = self.create_mandate(client)
+        current_end = int(time.time()) + 20 * 86400
+        event_id = "evt_retry_activation"
+        with patch.object(webapp.billing, "activate_until",
+                          side_effect=RuntimeError("temporary database failure")):
+            first = self.webhook("subscription.activated", subscription_id,
+                                 event_id=event_id, current_end=current_end)
+        self.assertEqual(first.status_code, 500)
+        self.assertEqual(webapp.billing.entitlement("creator", creator["id"])["plan"],
+                         "creator_free")
+
+        second = self.webhook("subscription.activated", subscription_id,
+                              event_id=event_id, current_end=current_end)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(webapp.billing.current("creator", creator["id"])["status"],
+                         "ACTIVE")
 
     def test_charge_extends_access(self):
         creator, client = self.creator("m-charge@example.com", "mcharge")

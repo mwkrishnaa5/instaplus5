@@ -2,6 +2,44 @@
 
 ## Unreleased — second audit: verification honesty and missing features
 
+### PR #1 and PR #2 integration
+- Integrated `fix/meta-unified-workspace-oauth` and `feature/complete-pending-features`
+  into a dedicated integration branch.
+- Reconciled account migrations as accounts v2 `account_registration_fields_v2`
+  and accounts v3 `account_email_verification_and_recovery_v3`.
+- Added safe reconciliation for databases that recorded the old PR #2 account v2
+  name, rewriting only the known legacy checksum and preserving existing users.
+- Fixed SMTP signup so it creates a pending-verification account and never
+  authenticates the browser until verification is completed.
+- Preserved PR #1 provider identity, moderation, account status, social login,
+  Meta OAuth and billing webhook lifecycle v3 work.
+- Verified 341 backend tests pass with 26 skipped, and 3 Playwright Chromium
+  smoke tests pass.
+
+### Post-review reliability fixes
+- Added stale `PROCESSING` webhook lease reclamation and provider retry reclaiming.
+- Added a daily webhook recovery job.
+- Synchronized admin verification status with `email_verified`.
+- Verification-token consumption now updates both verification fields.
+- Protected routes now invalidate suspended, rejected and unverified sessions.
+- Added per-IP authentication attempt limiting.
+- Added account v2/v3 legacy checksum reconciliation regression coverage.
+- Added Ruff to runtime dependencies and fixed CI/Docker health configuration.
+
+### Pending feature implementation
+- Account email verification and password reset: versioned account migration, hashed
+  expiring single-use recovery tokens, CSRF-protected routes, and optional SMTP delivery.
+- Annual billing: annual creator and brand plans with 365-day periods and matching annual
+  Razorpay mandate cycle counts.
+- Renewal reminders: retained in-app scheduling and deduped notification delivery.
+- Mandate renewals: Razorpay subscription creation, signed activation/charged webhooks,
+  provider-first cancellation and local replay protection remain implemented and stub-tested.
+- Structured observability: JSON HTTP request logs with request IDs and an admin-only metrics endpoint.
+- Backup automation: opt-in scheduled SQLite snapshots and PostgreSQL backup job support using the
+  existing encrypted `age` backup tooling.
+- Database migration: accounts migration v2 adds `email_verified` and recovery-token storage.
+- Tests: added account recovery, annual mandate, metrics, and directory backup coverage.
+
 ### Test gating
 - Live network tests now require `ISG_RUN_LIVE_TESTS=1`; a stray token no longer makes the suite
   fail on DNS. Affects all four Meta live tests.

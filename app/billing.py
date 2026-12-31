@@ -75,11 +75,19 @@ PLANS: dict[str, dict[str, Any]] = {
         "ai_questions_per_day": 3, "instagram_accounts": 1, "campaigns": 0, "exports": 1}},
     "creator_pro": {"audience": "creator", "price_inr": 999, "period_days": 30, "limits": {
         "ai_questions_per_day": 50, "instagram_accounts": 1, "campaigns": 0, "exports": 10}},
+    "creator_pro_annual": {"audience": "creator", "price_inr": 11988, "period_days": 365, "limits": {
+        "ai_questions_per_day": 50, "instagram_accounts": 1, "campaigns": 0, "exports": 10}},
     "creator_intelligence": {"audience": "creator", "price_inr": 1999, "period_days": 30, "limits": {
+        "ai_questions_per_day": 500, "instagram_accounts": 3, "campaigns": 0, "exports": 100}},
+    "creator_intelligence_annual": {"audience": "creator", "price_inr": 23988, "period_days": 365, "limits": {
         "ai_questions_per_day": 500, "instagram_accounts": 3, "campaigns": 0, "exports": 100}},
     "brand_starter": {"audience": "brand", "price_inr": 2999, "period_days": 30, "limits": {
         "ai_questions_per_day": 20, "instagram_accounts": 1, "campaigns": 5, "exports": 10}},
+    "brand_starter_annual": {"audience": "brand", "price_inr": 35988, "period_days": 365, "limits": {
+        "ai_questions_per_day": 20, "instagram_accounts": 1, "campaigns": 5, "exports": 10}},
     "brand_growth": {"audience": "brand", "price_inr": 9999, "period_days": 30, "limits": {
+        "ai_questions_per_day": 200, "instagram_accounts": 3, "campaigns": 100, "exports": 100}},
+    "brand_growth_annual": {"audience": "brand", "price_inr": 119988, "period_days": 365, "limits": {
         "ai_questions_per_day": 200, "instagram_accounts": 3, "campaigns": 100, "exports": 100}},
     "brand_enterprise": {"audience": "brand", "price_inr": 0, "period_days": 0, "limits": {
         "ai_questions_per_day": 2000, "instagram_accounts": 10, "campaigns": 1000, "exports": 1000}},
@@ -93,6 +101,22 @@ def _upgrade_subscription_expiry(conn: Any) -> None:
     ensure_column(conn, "subscriptions", "cancelled_at", "INTEGER", commit=False)
 
 
+def _upgrade_webhook_events(conn: Any) -> None:
+    ensure_column(conn, "webhook_events", "status", "TEXT", commit=False)
+    ensure_column(conn, "webhook_events", "attempts", "INTEGER", commit=False)
+    ensure_column(conn, "webhook_events", "last_error", "TEXT", commit=False)
+    ensure_column(conn, "webhook_events", "completed_at", "INTEGER", commit=False)
+    conn.execute(
+        "UPDATE webhook_events SET status='COMPLETED' WHERE status IS NULL OR status=''"
+    )
+    conn.execute(
+        "UPDATE webhook_events SET attempts=1 WHERE attempts IS NULL"
+    )
+    conn.execute(
+        "UPDATE webhook_events SET last_error='' WHERE last_error IS NULL"
+    )
+
+
 class SubscriptionStore:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -101,6 +125,7 @@ class SubscriptionStore:
         Migrations(self._db, "billing").run({
             1: SCHEMA,
             2: ("subscription_expiry_and_cancellation_columns_v2", _upgrade_subscription_expiry),
+            3: ("webhook_event_processing_lifecycle_v3", _upgrade_webhook_events),
         })
 
     def current(self, owner_type: str, owner_id: int) -> dict[str, Any]:
@@ -232,16 +257,75 @@ class SubscriptionStore:
             " WHERE owner_type=? AND owner_id=?", (int(time.time()), owner_type, owner_id))
         self._db.commit()
 
-    def claim_event(self, event_id: str, provider: str = "razorpay") -> bool:
-        """True the first time an event is seen; False for a replay."""
+    def claim_event(self, event_id: str, provider: str = "razorpay",
+                    lease_seconds: int = 900, now: int | None = None) -> bool:
+        """Claim a new or failed event; completed and concurrent events are duplicates."""
+        lock_clause = " FOR UPDATE" if is_postgres() else ""
+        now = int(time.time()) if now is None else now
         try:
             with self._lock, atomic(self._db, immediate=True):
+                row = self._db.execute(
+                    "SELECT status, attempts, received_at FROM webhook_events"
+                    " WHERE event_id=? AND provider=?" + lock_clause,
+                    (event_id, provider),
+                ).fetchone()
+                if row is not None:
+                    status = str(row["status"] or "")
+                    if status == "COMPLETED":
+                        return False
+                    if status == "PROCESSING":
+                        received_at = int(row["received_at"] or 0)
+                        if now - received_at < max(60, lease_seconds):
+                            return False
+                    attempts = int(row["attempts"] or 0) + 1
+                    self._db.execute(
+                        "UPDATE webhook_events SET status='PROCESSING', attempts=?,"
+                        " last_error='', received_at=? WHERE event_id=? AND provider=?",
+                        (attempts, now, event_id, provider),
+                    )
+                    return True
                 self._db.execute(
-                    "INSERT INTO webhook_events(event_id, provider, received_at) VALUES(?,?,?)",
-                    (event_id, provider, int(time.time())))
+                    "INSERT INTO webhook_events(event_id, provider, received_at,"
+                    " status, attempts, last_error) VALUES(?,?,?,?,1,'')",
+                    (event_id, provider, now, "PROCESSING"),
+                )
+                return True
         except integrity_error_types():
             return False
-        return True
+
+    def complete_event(self, event_id: str, provider: str = "razorpay") -> None:
+        with self._lock, atomic(self._db, immediate=True):
+            self._db.execute(
+                "UPDATE webhook_events SET status='COMPLETED', last_error='',"
+                " completed_at=? WHERE event_id=? AND provider=?",
+                (int(time.time()), event_id, provider),
+            )
+
+    def reclaim_stale_events(self, lease_seconds: int = 900,
+                             provider: str = "razorpay",
+                             now: int | None = None) -> int:
+        """Move crashed webhook leases out of PROCESSING so provider retries can claim them."""
+        now = int(time.time()) if now is None else now
+        cutoff = now - max(60, lease_seconds)
+        with self._lock, atomic(self._db, immediate=True):
+            cursor = self._db.execute(
+                "UPDATE webhook_events SET status='FAILED', last_error=?,"
+                " completed_at=NULL"
+                " WHERE provider=? AND status='PROCESSING' AND received_at<=?",
+                ("processing lease expired", provider, cutoff),
+            )
+            reclaimed = getattr(cursor, "rowcount", 0) or 0
+        return reclaimed
+
+    def fail_event(self, event_id: str, error: str,
+                   provider: str = "razorpay") -> None:
+        message = str(error or "processing failed")[:500]
+        with self._lock, atomic(self._db, immediate=True):
+            self._db.execute(
+                "UPDATE webhook_events SET status='FAILED', last_error=?"
+                " WHERE event_id=? AND provider=?",
+                (message, event_id, provider),
+            )
 
     def mark_refunded(self, order_id: str) -> None:
         lock_clause = " FOR UPDATE" if is_postgres() else ""
@@ -350,10 +434,14 @@ class SubscriptionStore:
         return self.used(owner_type, owner_id, feature) < int(limit)
 
     def consume(self, owner_type: str, owner_id: int, feature: str) -> bool:
+        return self.consume_period(owner_type, owner_id, feature,
+                                   time.strftime("%Y-%m-%d"))
+
+    def consume_period(self, owner_type: str, owner_id: int, feature: str,
+                       period: str) -> bool:
         limit = self.entitlement(owner_type, owner_id)["limits"].get(feature)
         if limit is None or int(limit) <= 0:
             return False
-        period = time.strftime("%Y-%m-%d")
         with self._lock, atomic(self._db, immediate=True):
             cursor = self._db.execute(
                 "INSERT INTO usage_counters(owner_type, owner_id, feature, period, used)"

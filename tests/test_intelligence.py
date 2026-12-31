@@ -76,15 +76,17 @@ class EvidenceTests(unittest.TestCase):
         self.store.record("creator", 1, "followers", 100, "API_VERIFIED", now)
         self.store.record("creator", 2, "followers", 999, "API_VERIFIED", now)
         self.assertEqual(self.store.latest("creator", 1, "followers")["value"], 100)
-        self.assertNotIn("999", str(self.store.coverage("creator", 1)))
+        self.assertEqual(self.store.latest("creator", 2, "followers")["value"], 999)
+        coverage = self.store.coverage("creator", 1)
+        self.assertEqual(coverage["followers"]["samples"], 1)
 
 
 class InstagramTests(unittest.TestCase):
     def test_authorize_url_contains_required_parts(self):
-        url = authorize_url("app123", "https://x/cb", "state123")
+        url = authorize_url("app123", "https://x/cb", "state123", "config456")
         self.assertIn("client_id=app123", url)
         self.assertIn("state=state123", url)
-        self.assertIn("instagram_business_basic", url)
+        self.assertIn("config_id=config456", url)
 
     def test_code_exchange_error_is_raised(self):
         client = FakeClient({"access_token": {"error": "bad"}})
@@ -94,15 +96,15 @@ class InstagramTests(unittest.TestCase):
 
     def test_sync_records_verified_metrics(self):
         client = FakeClient({
-            "graph.instagram.com/me": {"username": "alpha", "followers_count": 1200},
-            "/me/media": {"data": [{"id": "m1", "like_count": 10, "comments_count": 2,
+            "graph.facebook.com/v27.0/178": {"id": "178", "username": "alpha", "followers_count": 1200},
+            "/178/media": {"data": [{"id": "m1", "like_count": 10, "comments_count": 2,
                                     "timestamp": "2026-01-01T10:00:00+0000"}]},
-            "/me/insights": {"data": [{"name": "reach", "values": [{"value": 300}]}]},
+            "/178/insights": {"data": [{"name": "reach", "values": [{"value": 300}]}]},
         })
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             store = EvidenceStore(Path(tmp) / "e.db")
             stack.callback(store._db.close)
-            result = sync_account(client, "token", store, "creator", 1)
+            result = sync_account(client, "token", store, "creator", 1, "178")
             self.assertEqual(result["metrics"]["followers"], 1200)
             self.assertEqual(result["metrics"]["reach"], 300)
             self.assertEqual(store.latest("creator", 1, "followers")["source_label"], "API_VERIFIED")
@@ -141,6 +143,16 @@ class AiTests(unittest.TestCase):
         self.evidence.record("creator", 2, "followers", 9000, "API_VERIFIED", now)
         result = ask("followers", "creator", Tools(self.evidence, self.market, "creator", 1))
         self.assertNotIn("9,000", result["answer"])
+
+    def test_brand_match_uses_profile_id_not_user_id(self):
+        creator = self.market.upsert_creator(101, ig_username="alpha",
+                                             display_name="Alpha", category="Beauty",
+                                             followers=12000, engagement_rate=3.0)
+        brand = self.market.upsert_brand(202, brand_name="Beauty Brand",
+                                         category="Beauty", location="Pune")
+        matches = Tools(self.evidence, self.market, "brand", brand["id"]).matches()
+        self.assertTrue(matches)
+        self.assertEqual(matches[0]["creator_id"], creator["id"])
 
 
 class MatchingTests(unittest.TestCase):
@@ -181,6 +193,18 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(matches[0]["creator_id"], 1)
         self.assertEqual(matches[0]["confidence"], "high")
 
+    def test_agreed_fee_is_used_for_budget_fit(self):
+        creator = self.market.upsert_creator(11, ig_username="budget",
+                                             display_name="Budget", category="Beauty",
+                                             followers=10000, engagement_rate=3.0)
+        brand = self.market.upsert_brand(12, brand_name="Budget Brand", category="Beauty")
+        campaign = {"budget_cents": 60000, "category": "Beauty"}
+        history = [{"creator_id": creator["id"], "agreed_cents": 50000,
+                    "status": "COMPLETED"}]
+        result = score_creator(creator, brand, campaign, self.evidence, history)
+        budget = next(part for part in result["parts"] if part["name"] == "budget")
+        self.assertEqual(budget["points"], 10)
+
 
 class BillingTests(unittest.TestCase):
     def test_free_plan_limit(self):
@@ -190,6 +214,16 @@ class BillingTests(unittest.TestCase):
             self.assertEqual(store.current("creator", 1)["plan"], "creator_free")
             results = [store.consume("creator", 1, "ai_questions_per_day") for _ in range(4)]
             self.assertEqual(results, [True, True, True, False])
+
+    def test_monthly_export_limit_is_period_scoped(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            store = SubscriptionStore(Path(tmp) / "b.db")
+            stack.callback(store._db.close)
+            results = [store.consume_period("brand", 1, "exports", "2026-12")
+                       for _ in range(12)]
+            self.assertEqual(results, [True] * 10 + [False, False])
+            self.assertEqual(store.used("brand", 1, "exports", "2026-12"), 10)
+            self.assertTrue(store.consume_period("brand", 1, "exports", "2027-01"))
 
     def test_plan_must_match_role(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
@@ -249,6 +283,7 @@ class IntelligenceHttpTests(unittest.TestCase):
         token = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
         response = client.post("/signup", data={"name": email, "email": email,
                                                 "password": "password123", "role": role,
+                                                "terms": "1", "privacy": "1",
                                                 "csrf": token}, follow_redirects=False)
         self.assertEqual(response.status_code, 303)
         return client
@@ -259,7 +294,6 @@ class IntelligenceHttpTests(unittest.TestCase):
 
     def test_creator_pages_render(self):
         client = self._signup("creator-intel@example.com", "creator")
-        page = client.get("/app/creator/profile").text
         token = self._csrf(client, "/app/creator/profile")
         client.post("/app/creator/profile", data={
             "ig_username": "alpha", "display_name": "Alpha", "category": "Beauty",

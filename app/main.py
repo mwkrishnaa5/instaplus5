@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import secrets
+import threading
 import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -30,7 +31,11 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from . import i18n
 from .cache import TTLCache
-from .config import get_settings
+from .config import (
+    get_settings,
+    is_valid_adsense_client,
+    normalize_adsense_publisher_id,
+)
 from .db import close_pool
 from .providers.errors import (
     AccountNotFound,
@@ -58,6 +63,14 @@ logging.basicConfig(
 log = logging.getLogger("insta-stories-viewer")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+_metrics_lock = threading.Lock()
+_request_metrics: dict[str, Any] = {
+    "requests": 0,
+    "total_duration_ms": 0,
+    "status_counts": {},
+    "method_counts": {},
+}
 
 settings = get_settings()
 DATA_DIR = Path(settings.data_dir)
@@ -101,6 +114,7 @@ RESERVED = {
     "favicon.ico",
     "robots.txt",
     "sitemap.xml",
+    "ads.txt",
     "terms",
     "privacy",
     "data-deletion",
@@ -298,7 +312,30 @@ app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="stat
 
 @app.middleware("http")
 async def _response_headers(request: Request, call_next):
+    started = time.perf_counter()
+    request_id = secrets.token_hex(8)
     response = await call_next(request)
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    status = str(response.status_code)
+    method = request.method
+    with _metrics_lock:
+        _request_metrics["requests"] += 1
+        _request_metrics["total_duration_ms"] += duration_ms
+        status_counts = _request_metrics["status_counts"]
+        method_counts = _request_metrics["method_counts"]
+        status_counts[status] = int(status_counts.get(status, 0)) + 1
+        method_counts[method] = int(method_counts.get(method, 0)) + 1
+    log.info(
+        json.dumps({
+            "event": "http_request",
+            "request_id": request_id,
+            "method": method,
+            "path": request.url.path,
+            "status": response.status_code,
+            "duration_ms": duration_ms,
+        }, separators=(",", ":")),
+    )
+    response.headers.setdefault("X-Request-ID", request_id)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
@@ -428,6 +465,11 @@ def base_context(request: Request, lang: str, **extra: Any) -> dict[str, Any]:
     context: dict[str, Any] = {
         "request": request,
         "lang": lang,
+        "adsense_client": (
+            settings.adsense_client
+            if is_valid_adsense_client(settings.adsense_client)
+            else ""
+        ),
         "langs": i18n.LANGS,
         "lang_label": next(
             (item["label"] for item in i18n.LANGS if item["code"] == lang), "English"
@@ -603,6 +645,24 @@ async def readiness() -> JSONResponse:
     if not webapp.database_ready(store, token_store, unified_token_store):
         return JSONResponse({"ok": False, "database": "unavailable"}, status_code=503)
     return JSONResponse({"ok": True, "database": "available"})
+
+
+@app.get("/api/metrics")
+async def request_metrics(request: Request) -> JSONResponse:
+    user = webapp.current_user(request)
+    if user is None or user["role"] != "admin":
+        return JSONResponse({"error": "admin login required"}, status_code=401)
+    with _metrics_lock:
+        requests = int(_request_metrics["requests"])
+        duration = int(_request_metrics["total_duration_ms"])
+        status_counts = dict(_request_metrics["status_counts"])
+        method_counts = dict(_request_metrics["method_counts"])
+    return JSONResponse({
+        "requests": requests,
+        "average_duration_ms": (duration // requests) if requests else 0,
+        "status_counts": status_counts,
+        "method_counts": method_counts,
+    }, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/oauth/instagram/start")
@@ -887,9 +947,18 @@ async def robots() -> PlainTextResponse:
 @app.get("/ads.txt/", response_class=PlainTextResponse)
 @app.get("/ads.txt", response_class=PlainTextResponse)
 async def ads_txt() -> PlainTextResponse:
-    return PlainTextResponse(
-        "google.com, pub-6014577812389834, DIRECT, f08c47fec0942fa0"
+    publisher_id = normalize_adsense_publisher_id(
+        settings.adsense_publisher_id
     )
+    if not publisher_id:
+        return PlainTextResponse(
+            "ADSENSE_PUBLISHER_ID is not configured.\n",
+            status_code=503,
+        )
+    content = f"google.com, {publisher_id}, DIRECT, f08c47fec0942fa0\n"
+    if settings.adsense_ads_txt:
+        content += settings.adsense_ads_txt.rstrip("\n") + "\n"
+    return PlainTextResponse(content)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -898,7 +967,7 @@ async def root(request: Request) -> HTMLResponse:
 
 
 
-INFO_UPDATED = "2026-12-13"
+INFO_UPDATED = "2026-12-24"
 PRIVACY_CONTACT_EMAIL = "dvskwork@gmail.com"
 
 INFO_PAGES: dict[str, dict[str, Any]] = {
@@ -1008,7 +1077,7 @@ INFO_PAGES: dict[str, dict[str, Any]] = {
             {
                 "heading": "Information collected",
                 "paragraphs": [
-                    "When you search, the app receives the username or Instagram profile URL you submit. For each lookup attempt it records the requested username, any returned username, the data provider/source, retrieval time, verification status, profile URL, result status and, for failures, an error description in a local SQLite database. It does not ask visitors to create an account or provide a password.",
+                    "When you use public lookup, the app receives the username or Instagram profile URL you submit and records lookup details such as requested and returned usernames, provider/source, retrieval time, verification status, profile URL and result status. Separately, creator and brand workspace users can register with a name, email address and password; the app stores account and role information, creator or brand profile details, campaigns, applications, collaborations, deliverables, notifications, subscription and payment records, and workspace activity needed to provide the service. If you connect Instagram, the app processes the Instagram account identifier, username, authorised account data and access token needed for connection and insights features. Instagram access tokens are encrypted before storage and are not sent to other workspace users.",
                     "The app uses the request's client IP address (or forwarded client address supplied by the hosting proxy) in memory for rate limiting. The rate limiter keeps recent request timestamps for about one minute; the app does not add that address to the lookup database.",
                     "The browser may save up to eight recently viewed usernames in localStorage so the site's recent-lookups feature can display them. This is stored in your browser, is not a cookie, and remains until you clear it or clear the site's browser storage.",
                 ],
@@ -1016,7 +1085,7 @@ INFO_PAGES: dict[str, dict[str, Any]] = {
             {
                 "heading": "How information is used",
                 "paragraphs": [
-                    "Submitted usernames are used to request the corresponding profile information, render search results, enforce rate limits, and diagnose failed requests. Successful profile responses are cached for 15 minutes by default (the duration can be changed by the service operator) and expired cache entries are removed automatically.",
+                    "Submitted usernames are used to request profile information, render lookup results, enforce rate limits and diagnose failures. Workspace account and profile data is used to operate creator and brand dashboards, campaign discovery and management, collaboration workflows, notifications, subscriptions, payments and account support. Connected Instagram data is used for the authorised account connection, synchronisation and insights features made available in the workspace. Public profile responses are cached for a short period (15 minutes by default); expired cache entries are removed automatically.",
                 ],
             },
             {
@@ -1029,7 +1098,7 @@ INFO_PAGES: dict[str, dict[str, Any]] = {
             {
                 "heading": "Sharing and service providers",
                 "paragraphs": [
-                    "The username lookup is sent to the configured data provider. Depending on the service configuration, this may be Meta/Instagram and may also include a licensed third-party profile-data provider. If such a provider is enabled, it receives the username and lookup request needed to return profile data. The hosting provider (Render, as identified for this deployment) processes requests and runs the app. Profile images, fonts, and media may be requested from their source services, including Google Fonts and Instagram/Meta media hosts. The app does not include advertising or analytics integrations in its code.",
+                    "Information is processed by service providers needed to operate the app. Meta/Instagram receives API requests and OAuth actions when an account is connected or Instagram data is requested. Render provides application hosting and database infrastructure for this deployment. Payment processing, where enabled for a subscription or transaction, is handled by the configured payment provider; payment credentials are not intended to be stored by InstaStoryGo. A third-party profile-data provider may receive public lookup requests only if enabled in the deployment configuration. The app does not sell personal information. Provider configuration may change, and this notice must be kept accurate when providers change.",
                     "The app does not sell lookup records. Provider configuration can change; the service operator should keep this notice accurate if enabled providers change.",
                 ],
             },
@@ -1042,14 +1111,14 @@ INFO_PAGES: dict[str, dict[str, Any]] = {
             {
                 "heading": "Retention",
                 "paragraphs": [
-                    "Successful profile cache entries expire after 15 minutes by default, subject to the operator's cache setting. Lookup audit records have no automatic expiry in the current app and remain in its SQLite storage until manually removed or the storage is otherwise removed. Browser recent-lookups remain until cleared. A token stored through OAuth remains until the operator disconnects or replaces that connection; an environment-supplied token remains until the operator changes or removes it. The app does not set a fixed retention period for hosting-provider or upstream-provider logs.",
+                    "Public profile cache entries expire after 15 minutes by default, subject to the operator's cache setting. Lookup audit records and workspace records are retained in the app's databases while needed to operate the service, maintain account and collaboration history, provide support, and meet applicable legal or accounting obligations. The app does not currently publish a fixed automatic deletion period for all workspace records. A connected Instagram token remains stored until the connection is disconnected, revoked, or deleted through a verified request. Browser recent-lookups remain until cleared. Hosting and upstream providers may retain operational logs under their own policies.",
                 ],
             },
             {
                 "heading": "Data deletion instructions",
                 "paragraphs": [
-                    "To request removal of lookup history or cached profile data held by InstaStoryGo, email " + PRIVACY_CONTACT_EMAIL + " with the username and profile URL. The app's operator will review the request and remove matching lookup and cache records from the app's local databases. This does not remove content or records held by Meta, a configured third-party provider, or the hosting provider, and it does not prevent data from being fetched again if a new lookup is made.",
-                    "You can clear recent usernames stored in your browser by using the site's recent-lookups clear control when available, or by clearing local site data in your browser. To disconnect an Instagram account connected through OAuth by the service operator, the operator can use the app's disconnect function. An environment-supplied token must instead be removed or replaced in the deployment configuration. Revoking the app's access through Instagram/Meta settings is also separate from deletion of visitor lookup records.",
+                    "To request deletion of an InstaStoryGo login and associated creator or brand workspace data, collaboration records, connected Instagram data, or lookup history, email " + PRIVACY_CONTACT_EMAIL + " and include the account email and enough information to identify the workspace. The operator will verify that the request is authorised, identify the relevant records, and respond about the deletion process. Some records may need to be retained for security, fraud prevention, legal compliance, or financial recordkeeping. Sending an email does not automatically delete data. The Meta data-deletion callback removes matching connected Instagram account records, stored tokens and related evidence handled by that callback; it does not automatically delete a separate InstaStoryGo login or every workspace, collaboration, billing or audit record.",
+                    "You can clear recent usernames stored in your browser by using the site's recent-lookups clear control when available, or by clearing local site data in your browser. You can disconnect Instagram from the workspace or revoke access in Meta/Instagram settings. These actions are separate from deleting your InstaStoryGo account and workspace records.",
                 ],
                 "link_href": "/data-deletion/",
                 "link_text": "Read the data deletion instructions.",
@@ -1076,13 +1145,13 @@ INFO_PAGES: dict[str, dict[str, Any]] = {
             {
                 "heading": "Acceptable use",
                 "paragraphs": [
-                    "Use the site for personal research and for viewing public content. Do not scrape at scale, automate bulk requests, or use the site to harass anyone.",
+                    "Use InstaStoryGo only for lawful creator and brand workspace activities, campaign and collaboration management, authorised Instagram account connections, and permitted public-content research. You must provide accurate account information, protect your login credentials, and use only Instagram accounts and data that you are authorised to connect or access. Do not scrape at scale, automate abusive requests, bypass platform limits, misuse another user's workspace data, impersonate others, or use the service to harass anyone.",
                 ],
             },
             {
                 "heading": "No warranty",
                 "paragraphs": [
-                    "Data is provided as-is from Instagram's API. Accounts change, requests fail, and results may be incomplete.",
+                    "The service and third-party platform data are provided on an as-available basis. Instagram permissions, API availability, account status and provider limits can affect features and results. We do not guarantee uninterrupted availability, error-free operation, or the accuracy or completeness of third-party data. Nothing in these terms removes rights that cannot legally be excluded.",
                 ],
             },
             {
@@ -1250,8 +1319,8 @@ async def data_deletion_page(request: Request) -> HTMLResponse:
             page_heading="Data Deletion Instructions",
             page_title="Data Deletion Instructions · InstaStoryGo",
             page_description=(
-                "How to request deletion of lookup history and cached profile data "
-                "held by InstaStoryGo."
+                "How to request deletion of an InstaStoryGo login, creator or brand workspace "
+                "data, connected Instagram data, and lookup history."
             ),
             canonical=canonical,
             alternates=[],

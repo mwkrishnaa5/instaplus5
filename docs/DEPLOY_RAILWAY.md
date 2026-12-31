@@ -3,18 +3,23 @@
 The repo is ready for Railway:
 
 - `Dockerfile` binds to `$PORT` (Railway injects it) and defaults to 8000.
-- `railway.json` sets the Dockerfile builder, `/api/health` healthcheck and a
+- `railway.json` sets the Dockerfile builder, `/api/ready` healthcheck and a
   single replica with restart-on-failure.
-- `DATA_DIR=/data` is baked into the image, so mount a volume at `/data`.
+- `DATA_DIR=/data` is baked into the image. Business state should use
+  `DATABASE_URL`; a volume is optional for disposable cache/token compatibility
+  but is not a PostgreSQL substitute.
 
 ## 1. Put the code on GitHub
 
-This repository currently has no remote. Create an empty GitHub repo, then:
+The connected checkout already has a Git remote; verify it before deployment:
 
 ```bash
-git remote add origin https://github.com/<you>/<repo>.git
-git push -u origin master
+git remote -v
+git status --short --branch
 ```
+
+Do not push a new destination or deploy production from an unreviewed branch.
+Use an explicitly approved staging service and branch.
 
 ## 2. Create the service
 
@@ -30,12 +35,12 @@ railway init
 railway up
 ```
 
-## 3. Add a volume (required)
+## 3. Add PostgreSQL and configure persistence
 
-Service → **Volumes** → New Volume → mount path **`/data`**.
-
-Without it, SQLite files are written inside the container and disappear on the
-next deploy, taking the stored OAuth token with them.
+Provision a separate disposable/staging PostgreSQL database. Set
+`DATABASE_URL` through Railway Variables and never set it to a production-like
+database. Optional `/data` volume storage is not the source of truth for
+business records.
 
 ## 4. Variables
 
@@ -48,8 +53,12 @@ next deploy, taking the stored OAuth token with them.
 | `IG_UNIFIED_ACCESS_TOKEN` | current system user token, or leave empty and use OAuth |
 | `IG_UNIFIED_REDIRECT_URI` | `https://<railway-domain>/auth/callback` |
 | `BASE_URL` | `https://instastorygo.com` |
+| `ADSENSE_CLIENT` | AdSense publisher ID (`ca-pub-` plus 16 digits); optional until AdSense is enabled |
+| `ADSENSE_PUBLISHER_ID` | Preferred publisher ID (`pub-` or `ca-pub-` plus 16 digits); drives `/ads.txt` |
+| `ADSENSE_ADS_TXT` | Optional complete `ads.txt` contents for additional authorized sellers |
 | `OAUTH_SETUP_KEY` | random string, 32+ characters |
 | `DATA_DIR` | `/data` (already in the image) |
+| `DATABASE_URL` | Approved staging PostgreSQL URL from Railway Variables |
 | `IG_ACCESS_TOKEN` | optional, Business Discovery |
 | `IG_BUSINESS_ACCOUNT_ID` | optional, Business Discovery |
 
@@ -78,8 +87,8 @@ production credentials, so it stays with you.
 ## 7. Verify
 
 ```bash
-curl https://<railway-domain>/api/health
-# {"ok":true,"provider":"dual","configured":true,"connected":true,...}
+curl https://<railway-domain>/api/ready
+# {"ok":true,"database":"available"}
 
 curl -I https://<railway-domain>/en/          # 200, gzip
 curl https://<railway-domain>/sitemap.xml     # absolute Railway URLs
@@ -90,13 +99,13 @@ Then open `https://<railway-domain>/krishnaram69rk/`. To re-authorise, use
 
 ## 8. Operations
 
-- **One replica only.** SQLite and the rate limiter are process-local. Set
-  `numReplicas` to 1, which `railway.json` already does.
-- **Backups.** Copy `/data/*.db` periodically, for example with
-  `railway run tar czf backup.tgz -C /data .` from a shell, or Railway's volume
-  backup feature.
+- **One replica only until shared persistence and process-local operational
+  state are approved.** Set `numReplicas` to 1, which `railway.json` already does.
+- **Backups.** Use provider-managed PostgreSQL backups/PITR and the repository's
+  redacted backup/restore procedures. Do not treat `/data/*.db` files as the
+  authoritative staging or production recovery source.
 - **Logs.** Everything goes to stdout. Tokens are never logged.
-- **Healthcheck.** `/api/health` returns 200 whenever the process is up.
+- **Healthcheck.** `/api/ready` requires database and migration readiness.
 
 ## 9. Cost estimate
 
